@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "documentation": {
+    "bindings": [
+      {
+        "source": "src/core/math.ts",
+        "document": "ARCHITECTURE.md"
+      }
+    ]
+  },
+  "workflows": {
+    "pre-commit": {
+      "coverage": {
+        "allowPartial": true
+      }
+    },
+    "ci": {
+      "coverage": {
+        "allowPartial": true
+      }
+    }
+  }
+}

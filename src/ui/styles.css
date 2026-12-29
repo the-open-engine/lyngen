@@ -1,0 +1,78 @@
+:root {
+  --ink: rgba(236, 243, 252, .94);
+  --soft: rgba(236, 243, 252, .66);
+  --shade: 0 1px 2px rgba(4, 12, 30, .55), 0 0 18px rgba(4, 12, 30, .35);
+  --aurora: #7fe0b4;
+}
+#app { position: fixed; inset: 0; overflow: hidden; color: var(--ink); user-select: none; -webkit-user-select: none;
+  font: 300 14px/1.4 "Avenir Next", "Segoe UI Variable Display", "Helvetica Neue", Inter, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; }
+#app canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#app h1, #app h2, #app h3, #app p { margin: 0; font-weight: inherit; }
+#app button, #app input { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-shadow: inherit; }
+#app button { cursor: pointer; }
+#app :focus-visible { outline: 1px solid var(--aurora); outline-offset: 4px; border-radius: 2px; }
+#app kbd { font: inherit; font-weight: 400; color: var(--ink); }
+
+.title { position: absolute; inset: 0; pointer-events: none; text-align: center; text-shadow: var(--shade); }
+.title h1 { position: absolute; top: 15vh; left: 0; right: 0; transform: translateY(-50%); font-weight: 200; font-size: clamp(44px, 6.4vw, 92px); line-height: 1; letter-spacing: .42em; text-indent: .42em;
+  transition: letter-spacing .9s cubic-bezier(.2, .6, .3, 1), filter .9s, opacity .9s, transform .9s; }
+.title-sub { position: absolute; top: calc(15vh + clamp(34px, 4.4vw, 62px)); left: 0; right: 0; letter-spacing: .18em; text-indent: .18em; color: rgba(236, 243, 252, .8); transition: opacity .6s; }
+.title-hint { position: absolute; bottom: 6vh; left: 16px; right: 16px; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 28px; color: rgba(236, 243, 252, .8); transition: opacity .3s; }
+.title.melt h1 { letter-spacing: .62em; filter: blur(6px); opacity: 0; transform: translateY(calc(-50% - 12px)); }
+.title.melt .title-sub, .title.melt .title-hint { opacity: 0; }
+.title.gone { visibility: hidden; }
+
+.hud { position: absolute; inset: 0; pointer-events: none; text-shadow: var(--shade); }
+.hud b { font-weight: 200; }
+.hud .live { opacity: 0; transition: opacity .6s; }
+.hud.on .live { opacity: 1; }
+.hud span { color: var(--soft); font-size: 11px; margin-left: 7px; letter-spacing: .04em; }
+.hud-speed { position: absolute; left: 24px; bottom: 20px; }
+.hud-speed b { font-size: 44px; line-height: 1; }
+.hud-alt { position: absolute; right: 24px; bottom: 24px; text-align: right; }
+.hud-alt b { font-size: 28px; line-height: 1.1; }
+.hud-line { position: relative; width: 96px; height: 1px; margin: 9px 0 0 auto; background: rgba(236, 243, 252, .28); }
+.hud-fill { position: absolute; inset: 0; background: var(--ink); transform-origin: 0 50%; transform: scaleX(0); }
+.hud-tick { position: absolute; top: -3px; width: 1px; height: 7px; background: var(--aurora); }
+.hud-time { position: absolute; right: 24px; top: 20px; font-size: 20px; }
+.hud-delta { font-style: normal; font-size: 13px; margin-right: 12px; color: var(--soft); }
+.hud-delta.ahead { color: var(--aurora); }
+#app .hud-seed { position: absolute; left: 24px; top: 20px; padding: 4px 0; font-size: 12px; letter-spacing: .06em; color: rgba(236, 243, 252, .8); pointer-events: auto; border-bottom: 1px solid transparent; transition: color .2s, border-color .2s; }
+#app .hud-seed:hover { color: var(--ink); border-color: rgba(236, 243, 252, .4); }
+.hud-style { position: absolute; top: 72vh; left: 0; right: 0; text-align: center; letter-spacing: .08em; opacity: 0; transform: translateY(6px); transition: opacity .3s, transform .3s; }
+.hud-style.on { opacity: 1; transform: none; }
+
+.drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 300px; box-sizing: border-box; padding: 32px 28px; overflow: auto; background: rgba(7, 16, 34, .58); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  transform: translateX(101%); visibility: hidden; transition: transform .32s cubic-bezier(.2, .7, .2, 1), visibility 0s .32s; }
+.drawer.on { transform: none; visibility: visible; transition: transform .32s cubic-bezier(.2, .7, .2, 1); }
+#app .drawer h2 { font-weight: 200; font-size: 28px; letter-spacing: .04em; margin-bottom: 18px; }
+#app .drawer h3 { margin: 26px 0 8px; font-size: 12px; font-weight: 400; color: var(--soft); }
+#app .drawer .row { display: block; width: 100%; padding: 9px 0; text-align: left; border-bottom: 1px solid rgba(236, 243, 252, .14); }
+#app .drawer .primary { font-weight: 400; }
+#app .drawer .row:hover, #app .peaks button:hover { color: var(--aurora); }
+.peaks { display: grid; gap: 2px; }
+#app .peaks button { padding: 6px 0; text-align: left; color: rgba(236, 243, 252, .8); }
+#app .peaks button[aria-pressed="true"] { color: var(--aurora); }
+.drawer form { margin-top: 14px; }
+.drawer label { display: block; font-size: 12px; color: var(--soft); }
+#app .drawer input { width: 100%; box-sizing: border-box; padding: 8px 0; border-bottom: 1px solid rgba(236, 243, 252, .4); border-radius: 0; user-select: text; -webkit-user-select: text; }
+#app .drawer input:focus { outline: none; border-color: var(--aurora); }
+.drawer input::placeholder { color: rgba(236, 243, 252, .45); }
+.keys { display: flex; flex-wrap: wrap; gap: 2px 14px; padding-top: 24px; font-size: 12px; color: var(--soft); }
+
+.arrival { position: absolute; top: 18vh; left: 0; right: 0; text-align: center; text-shadow: var(--shade); opacity: 0; visibility: hidden; transform: translateY(8px); transition: opacity 1.4s 1s, transform 1.4s 1s, visibility 0s 2.4s; pointer-events: none; }
+.arrival.on { opacity: 1; visibility: visible; transform: translateY(0); transition: opacity 1.4s 1.2s, transform 1.4s 1.2s; }
+.arrival:not(.on) { transition: opacity .2s, visibility 0s .2s; }
+.arrival b { display: block; font-size: 64px; font-weight: 200; line-height: 1.1; }
+.arrival div { margin-top: 22px; display: flex; justify-content: center; gap: 32px; }
+#app .arrival button { pointer-events: auto; padding: 4px 0; color: rgba(236, 243, 252, .8); }
+#app .arrival button:hover { color: var(--ink); }
+
+@media (max-width: 640px) {
+  .drawer { top: auto; left: 0; width: auto; max-height: 72vh; padding: 22px 24px; transform: translateY(101%); }
+  .hud-speed b { font-size: 36px; }
+  .title h1 { letter-spacing: .26em; text-indent: .26em; font-size: clamp(34px, 11vw, 60px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #app * { transition-duration: .01s !important; }
+}

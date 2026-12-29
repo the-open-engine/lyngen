@@ -1,0 +1,23 @@
+{
+  "name": "lyngen-descent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "capture:core": "node tools/capture.mjs --phase core",
+    "capture:aaa": "node tools/capture.mjs --phase aaa",
+    "capture:final": "node tools/capture.mjs --phase final"
+  },
+  "dependencies": {
+    "three": "^0.175.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "playwright-core": "^1.52.0",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  }
+}
