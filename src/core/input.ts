@@ -36,25 +36,18 @@ export class Input {
     on(document, 'visibilitychange', () => { if (document.hidden) this.clear(); this.onHidden(document.hidden); });
   }
 
-  private shouldIgnore(e: KeyboardEvent): boolean {
-    if (e.ctrlKey || e.metaKey || e.altKey) return true;
-    if (inField(e.target)) { if (e.code === 'Escape') this.onCommand('pause'); return true; }
-    return onButton(e.target) && (e.code === 'Enter' || e.code === 'Space');
-  }
-
   private down(e: KeyboardEvent): void {
     this.onGesture();
-    if (this.shouldIgnore(e)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (inField(e.target)) { if (e.code === 'Escape') this.onCommand('pause'); return; }
+    // Enter and Space keep their native meaning on a focused button.
+    if (onButton(e.target) && (e.code === 'Enter' || e.code === 'Space')) return;
     if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
     if (e.repeat) return;
-    this.dispatchCode(e.code);
-  }
-
-  private dispatchCode(code: string): void {
-    if (MOVE.has(code)) { this.onPlayKey(); this.held.add(code); this.tapped.add(code); return; }
-    if (code === 'Space') { if (!this.onPlayKey()) this.jump = true; return; }
-    if (code === 'Enter') { this.onPlayKey(); return; }
-    if (COMMANDS[code]) this.onCommand(COMMANDS[code]);
+    if (MOVE.has(e.code)) { this.onPlayKey(); this.held.add(e.code); this.tapped.add(e.code); }
+    else if (e.code === 'Space') { if (!this.onPlayKey()) this.jump = true; }
+    else if (e.code === 'Enter') this.onPlayKey();
+    else if (COMMANDS[e.code]) this.onCommand(COMMANDS[e.code]);
   }
 
   sample(out: Controls): void {

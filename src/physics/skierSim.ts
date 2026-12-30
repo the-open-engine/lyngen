@@ -84,28 +84,30 @@ export class SkierSim {
 
   private emit(type: SimEvent['type'], value: number): void { this.events.push({ type, value }); }
 
-  private steerGround(c: Controls, dt: number): number {
-    const s = this.s, { vel } = s;
+  private stepGround(c: Controls): void {
+    const s = this.s, { vel, pos } = s, dt = STEP, { hf } = this.world;
     const target = c.steer * MAX_LEAN * (1 - 0.35 * s.tuck) * (1 - 0.5 * s.brake);
     this.steerLean(target, dt);
-    const sp = Math.hypot(vel.x, vel.y, vel.z);
-    let w = Math.min(1.9, 1.6 * G * Math.tan(Math.abs(s.lean)) / Math.max(sp, 4)) * Math.sign(s.lean) * smooth(0, 3, sp);
+    const lean01 = Math.abs(s.lean) / MAX_LEAN, sp = Math.hypot(vel.x, vel.y, vel.z);
+    let w = Math.min(1.9, 1.6 * G * Math.tan(Math.abs(s.lean)) / Math.max(sp, 4)) * Math.sign(s.lean);
+    w *= smooth(0, 3, sp);                                         // edges need speed to turn
     const uphill = angleDiff(s.heading, Math.atan2(s.normal.x, -s.normal.z));
+    // A held turn finishes across the hill instead of spinning up it.
     if (uphill * w > 0) w *= 1 - smooth(75 * DEG, 115 * DEG, Math.abs(uphill));
+    // Hands off, the skis ease back toward the fall line; the mountain always wins.
     if (c.steer === 0 && !this.finished) w -= (sp < 5 ? 1.1 : 0.35) * Math.sin(uphill);
     s.heading = angleDiff(s.heading + w * dt, 0);
     this.frame();
-    return sp;
-  }
-
-  private applySnowForces(sp: number, dt: number): void {
-    const s = this.s, { vel } = s, { f, r } = this, n = s.normal, lean01 = Math.abs(s.lean) / MAX_LEAN;
+    const { f, r } = this, n = s.normal;
     let vf = vel.x * f.x + vel.y * f.y + vel.z * f.z, vs = vel.x * r.x + vel.y * r.y + vel.z * r.z;
     const k = lerp(DRAG_UP, DRAG_TUCK, s.tuck), v2 = vf * vf + vs * vs, sinL = Math.sin(s.lean);
     let resist = 0.055 * G * n.y + k * v2 + 1.6 * sinL * sinL;
-    if (this.onRock()) { resist += 6; this.rock = sp > 14 ? this.rock + dt : 0; } else this.rock = 0;
-    vf += -G * f.y * dt; vs += -G * r.y * dt;
+    const rocky = this.onRock();
+    if (rocky) { resist += 6; this.rock = sp > 14 ? this.rock + dt : 0; } else this.rock = 0;
+    vf += -G * f.y * dt;
+    vs += -G * r.y * dt;
     vf -= Math.sign(vf) * Math.min(Math.abs(vf), resist * dt);
+    // Edge bite: sideways slip dies quickly and part of it is returned as drive.
     const lost = vs * (1 - Math.exp(-lerp(3.5, 9, lean01) * dt));
     vs -= lost;
     vf += Math.sign(vf || 1) * Math.abs(lost) * 0.12;
@@ -115,27 +117,19 @@ export class SkierSim {
     }
     vel.x = f.x * vf + r.x * vs; vel.y = f.y * vf + r.y * vs; vel.z = f.z * vf + r.z * vs;
     this.bounds(dt);
-  }
 
-  private checkCrestLaunch(vh: number): void {
-    if (vh <= 8 || this.airLock > 0) return;
-    const { pos, vel } = this.s, { hf } = this.world;
-    const ux = vel.x / vh * 3, uz = vel.z / vh * 3, here = hf.height(pos.x, pos.z);
-    const curve = (hf.height(pos.x - ux, pos.z - uz) - 2 * here + hf.height(pos.x + ux, pos.z + uz)) / 9;
-    if (-vh * vh * curve > 1.25 * G) { this.s.grounded = false; this.s.airtime = 0; this.coyote = 0.1; }
-  }
-
-  private stepGround(c: Controls): void {
-    const s = this.s, { vel, pos } = s, dt = STEP;
-    const sp = this.steerGround(c, dt);
-    this.applySnowForces(sp, dt);
     const vh = Math.hypot(vel.x, vel.z);
     if (this.jumpBuf > 0 && !this.finished) { this.jump(vh); return; }
-    this.checkCrestLaunch(vh);
+    // Curvature test over 3 m: per-step gaps are millimetres and would never separate.
+    if (vh > 8 && this.airLock <= 0) {
+      const ux = vel.x / vh * 3, uz = vel.z / vh * 3, here = hf.height(pos.x, pos.z);
+      const curve = (hf.height(pos.x - ux, pos.z - uz) - 2 * here + hf.height(pos.x + ux, pos.z + uz)) / 9;
+      if (-vh * vh * curve > 1.25 * G) { s.grounded = false; s.airtime = 0; this.coyote = 0.1; }
+    }
     this.next.x = pos.x + vel.x * dt; this.next.z = pos.z + vel.z * dt;
     if (this.move(0)) return;
     if (this.rock > 0.35 && !this.finished) { this.crash(sp); return; }
-    if (s.grounded) pos.y = this.world.hf.height(pos.x, pos.z);
+    if (s.grounded) pos.y = hf.height(pos.x, pos.z);
     else pos.y += vel.y * dt;
   }
 
@@ -194,8 +188,8 @@ export class SkierSim {
 
   /** Moves to `next`, resolving obstacles. Returns true when the contact became a crash. */
   private move(above: number): boolean {
-    const s = this.s, canCrash = s.invulnT <= 0 && !this.finished;
-    const hit = collide(this.world.obstacles, { from: s.pos, next: this.next, vel: s.vel, heightAboveSnow: above, canCrash });
+    const s = this.s, can = s.invulnT <= 0 && !this.finished;
+    const hit = collide(this.world.obstacles, s.pos, this.next, s.vel, above, can);
     s.pos.x = this.next.x; s.pos.z = this.next.z;
     if (hit > 0) { this.crash(hit); return true; }
     return false;
@@ -239,7 +233,7 @@ export class SkierSim {
     const s = this.s, { pos, vel } = s, dt = STEP, { hf } = this.world, k = Math.exp(-2.6 * dt);
     vel.x *= k; vel.z *= k;
     this.next.x = pos.x + vel.x * dt; this.next.z = pos.z + vel.z * dt;
-    collide(this.world.obstacles, { from: pos, next: this.next, vel, heightAboveSnow: 0, canCrash: false });
+    collide(this.world.obstacles, pos, this.next, vel, 0, false);
     pos.x = clamp(this.next.x, -560, 560); pos.z = this.next.z;
     const ground = hf.height(pos.x, pos.z);
     vel.y -= G * dt; pos.y += vel.y * dt;

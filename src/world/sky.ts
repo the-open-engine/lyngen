@@ -16,9 +16,9 @@ export class Sky {
   constructor(mat: Materials, scope: ResourceScope) {
     this.dome = new Mesh(scope.add(new SphereGeometry(1, 48, 32)), mat.sky);
     this.dome.frustumCulled = false; this.dome.renderOrder = -1;
-    this.rt = scope.add(new WebGLRenderTarget(1536, 384, { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: false }));
+    this.rt = scope.add(new WebGLRenderTarget(1536, 448, { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: false }));
     const quad = new Mesh(scope.add(new PlaneGeometry(2, 2)), scope.add(new ShaderMaterial({
-      vertexShader: auroraVS, fragmentShader: auroraFS, depthTest: false, depthWrite: false, uniforms: { uTime: shared.uTime, uSeed: this.seed },
+      vertexShader: auroraVS, fragmentShader: auroraFS, depthTest: false, depthWrite: false, uniforms: { uTime: shared.uTime, uNoise: shared.uNoise, uSeed: this.seed },
     })));
     quad.frustumCulled = false;
     this.scene.add(quad);

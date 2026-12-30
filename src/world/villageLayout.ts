@@ -13,7 +13,7 @@ export interface VillageLayout {
   /** Snow apron at the head of the pier: where every run ends. */
   apron: { x: number; z: number };
   boat: { x: number; z: number; yaw: number };
-  /** x, y, z, intensity. Positive is a village lamp, negative a far-shore lamp. */
+  /** x, y, z, intensity: seven cabin lamps, then three pier lanterns. */
   lamps: [number, number, number, number][];
 }
 
@@ -43,13 +43,6 @@ export function layoutVillage(m: Mountain, hf: Heightfield): VillageLayout {
   lamps.push([cabins[2].x + 4.2 * side, cabins[2].floor + 1.6, cabins[2].z, 0.8]);
   for (const t of [0.06, 0.5, 0.96]) lamps.push([px + 1.15 * side, pier.y + 2.5, pier.z0 + (pier.z1 - pier.z0) * t, 1.05 + j(0.15)]);
 
-  const heads = [-0.62 + j(0.08), -0.2 + j(0.08), 0.34 + j(0.08), 0.78 + j(0.08)], counts = [3, 3, 2, 2];
-  heads.forEach((az, c) => {
-    for (let i = 0; i < counts[c]; i++) {
-      const a = az + (i - (counts[c] - 1) / 2) * 0.034 + j(0.01), R = 3050;
-      lamps.push([Math.sin(a) * R, 9 + r() * 10, -800 - Math.cos(a) * R, -(0.6 + r() * 0.7)]);
-    }
-  });
   return {
     shoreZ, side, cabins, pier, lamps,
     centre: { x: vx, y: 3, z: shoreZ + 4 },

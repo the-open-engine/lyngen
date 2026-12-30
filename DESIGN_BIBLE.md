@@ -10,7 +10,7 @@ When a choice is unclear, take the first option that applies:
 
 Never: neon, purple-pink skies, pure white or pure black, photo grain, high-frequency rock or snow texture, outlines, lens dirt, chromatic aberration.
 
-All GLSL here and all TypeScript terrain code in `ARCHITECTURE.md` was compiled and rendered on three r175 / SwiftShader with zero warnings, on seeds `lyngen-001..003`. Treat the constants as tuned starting values.
+All GLSL here and all TypeScript terrain code in `ARCHITECTURE.md` was compiled and rendered on three r175 / SwiftShader with zero warnings, on seeds `lyngen-001..003`. Treat the constants as tuned starting values. Stage 3 rebuilt most shaders and the interface: for those, `ARCHITECTURE.md` §14 and the source are current, and the listings below record the original intent.
 
 ---
 

@@ -15,10 +15,7 @@ export const filter = (ctx: AudioContext, type: BiquadFilterType, f: number, q =
 
 export const gain = (ctx: AudioContext, v: number): GainNode => { const g = ctx.createGain(); g.gain.value = v; return g; };
 
-interface GrainSpec { at: number; dur: number; type: BiquadFilterType; f: number; q: number; level: number; attack?: number }
-interface ToneSpec { at: number; f0: number; f1: number; dur: number; level: number; attack: number }
-
-/** Fire-and-forget sounds. Every node disconnects itself; at most eight sound at once. */
+/** Fire-and-forget sounds. Every node disconnects itself; at most sixteen sound at once. */
 export class OneShots {
   private live = new Set<{ stop: () => void }>();
 
@@ -27,61 +24,60 @@ export class OneShots {
   get count(): number { return this.live.size; }
 
   private play(src: AudioScheduledSourceNode, chain: AudioNode[], at: number, dur: number): void {
-    if (this.live.size >= 8) this.live.values().next().value?.stop();
+    if (this.live.size >= 16) this.live.values().next().value?.stop();
     let prev: AudioNode = src;
     for (const n of chain) { prev.connect(n); prev = n; }
     prev.connect(this.out);
     const free = () => { src.disconnect(); for (const n of chain) n.disconnect(); this.live.delete(entry); };
-    const entry = { stop: () => { src.onended = null; try { src.stop(); } catch {} free(); } };
+    const entry = { stop: () => { src.onended = null; try { src.stop(); } catch { /* not started yet */ } free(); } };
     this.live.add(entry);
     src.onended = free;
     src.start(at); src.stop(at + dur);
   }
 
-  private grain(spec: GrainSpec): void {
-    const { at, dur, type, f, q, level, attack = 0.004 } = spec;
+  private grain(at: number, dur: number, type: BiquadFilterType, f: number, q: number, level: number, attack = 0.004): void {
     const { ctx } = this, s = ctx.createBufferSource(), g = gain(ctx, 0);
     s.buffer = this.noise; s.loop = true; s.loopStart = (f * 0.0013) % 3;
     g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(level, at + attack); g.gain.exponentialRampToValueAtTime(0.0008, at + dur);
     this.play(s, [filter(ctx, type, f, q), g], at, dur + 0.02);
   }
 
-  private tone(spec: ToneSpec): void {
-    const { at, f0, f1, dur, level, attack } = spec;
+  private tone(at: number, f0: number, f1: number, dur: number, level: number, attack: number): void {
     const { ctx } = this, o = ctx.createOscillator(), g = gain(ctx, 0);
     o.frequency.setValueAtTime(f0, at); o.frequency.exponentialRampToValueAtTime(f1, at + Math.min(dur, 0.14));
     g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(level, at + attack); g.gain.exponentialRampToValueAtTime(0.0008, at + dur);
     this.play(o, [g], at, dur + 0.03);
   }
 
+  /** Weight first, then the pack giving way, then thrown snow settling. */
   land(vn: number): void {
-    const t = this.ctx.currentTime, k = Math.min(0.9, Math.max(0.12, vn / 11));
-    this.tone({ at: t, f0: 92, f1: 44, dur: 0.2, level: k * 0.8, attack: 0.005 });
-    this.grain({ at: t, dur: 0.18, type: 'lowpass', f: 260, q: 0.6, level: k * 1.5 });
-    this.grain({ at: t + 0.012, dur: 0.1, type: 'bandpass', f: 1100, q: 0.8, level: k * 0.22 });
+    const t = this.ctx.currentTime, k = Math.min(1, Math.max(0.12, vn / 11));
+    this.tone(t, 84, 34, 0.24 + 0.22 * k, k * 0.95, 0.004);
+    this.grain(t, 0.16 + 0.14 * k, 'lowpass', 230, 0.7, k * 1.7);
+    this.grain(t + 0.014, 0.11, 'bandpass', 980, 0.8, k * 0.26);
+    if (k > 0.3) this.grain(t + 0.05, 0.35 + 0.5 * k, 'highpass', 3200, 0.5, k * 0.10, 0.05);
   }
 
-  crash(): void {
-    const t = this.ctx.currentTime, r = rngFor('crash', String(Math.floor(t * 10)));
-    this.grain({ at: t, dur: 0.42, type: 'lowpass', f: 180, q: 0.7, level: 1.6 });
-    for (let i = 0; i < 6; i++) {
-      this.grain({ at: t + 0.02 + i * 0.085 + r() * 0.03, dur: 0.06 + r() * 0.04, type: 'bandpass', f: 500 + r() * 1200, q: 1.1, level: 0.75 * (1 - i * 0.12) });
-    }
+  /** Impact, a tumble of breaking crust, and the slide that follows. */
+  crash(v: number): void {
+    const t = this.ctx.currentTime, r = rngFor('crash', String(Math.floor(t * 10))), k = Math.min(1, Math.max(0.5, v / 16));
+    this.tone(t, 70, 30, 0.42, 0.9 * k, 0.004);
+    this.grain(t, 0.45, 'lowpass', 170, 0.7, 1.6 * k);
+    for (let i = 0; i < 8; i++) this.grain(t + 0.015 + i * 0.075 + r() * 0.035, 0.055 + r() * 0.05, 'bandpass', 420 + r() * 1500, 1.3, 0.8 * k * (1 - i * 0.10));
+    this.grain(t + 0.12, 1.1, 'bandpass', 620, 0.5, 0.26 * k, 0.12);
   }
 
-  jump(): void { this.grain({ at: this.ctx.currentTime, dur: 0.12, type: 'bandpass', f: 760, q: 0.7, level: 0.28 }); }
+  jump(): void { const t = this.ctx.currentTime; this.tone(t, 150, 78, 0.11, 0.26, 0.003); this.grain(t, 0.13, 'bandpass', 820, 0.8, 0.34); }
 
-  creak(): void {
-    const t = this.ctx.currentTime;
-    this.tone({ at: t, f0: 128, f1: 104, dur: 0.4, level: 0.014, attack: 0.09 });
-    this.tone({ at: t + 0.07, f0: 247, f1: 212, dur: 0.3, level: 0.006, attack: 0.08 });
+  /** One small wave under the pier planks. */
+  lap(near: number, pan: number): void {
+    const t = this.ctx.currentTime, k = 0.05 * near;
+    this.grain(t, 0.7, 'bandpass', 420 + 160 * pan, 1.2, k, 0.16); this.grain(t + 0.22, 0.4, 'bandpass', 900 + 260 * pan, 1.8, k * 0.45, 0.07);
   }
 
-  arrive(): void {
-    const t = this.ctx.currentTime;
-    this.tone({ at: t, f0: 196, f1: 196, dur: 6.2, level: 0.05, attack: 1.2 });
-    this.tone({ at: t + 0.25, f0: 294, f1: 294, dur: 6, level: 0.05, attack: 1.2 });
-  }
+  creak(): void { const t = this.ctx.currentTime; this.tone(t, 128, 104, 0.4, 0.014, 0.09); this.tone(t + 0.07, 247, 212, 0.3, 0.006, 0.08); }
+
+  arrive(): void { const t = this.ctx.currentTime; this.tone(t, 196, 196, 6.2, 0.05, 1.2); this.tone(t + 0.25, 294, 294, 6, 0.05, 1.2); }
 
   stopAll(): void { for (const l of [...this.live]) l.stop(); }
 }

@@ -31,8 +31,8 @@ export class CameraRig {
     this.capture(cut ? 0 : BLEND);
     this.mode = 'chase';
     const v = Math.hypot(s.vel.x, s.vel.z);
-    this.yaw.reset(v > 1 ? Math.atan2(s.vel.x, -s.vel.z) : s.heading);
-    this.slope.reset(this.descent(s)); this.speed.reset(s.speed); this.fov.reset(this.wantFov(s));
+    this.yaw.reset(frame(v > 1 ? Math.atan2(s.vel.x, -s.vel.z) : s.heading));
+    this.slope.reset(this.descent(s, this.yaw.x)); this.speed.reset(s.speed); this.fov.reset(this.wantFov(s));
     this.roll.reset(s.lean * 0.22); this.shift.reset(this.wantShift(s)); this.rise.reset(s.grounded ? 0 : 0.7); this.base.reset(s.pos.y); this.lift = 0; this.hitT = 9;
   }
 
@@ -52,7 +52,12 @@ export class CameraRig {
     this.blendTime = Math.max(1e-3, time); this.blend = time > 0 ? 0 : 1;
   }
 
-  private descent(s: SimState): number { const h = Math.hypot(s.vel.x, s.vel.z); return h > 2 ? clamp(-s.vel.y / h, -0.3, 1.1) : 0.6; }
+  /** How steeply the ground falls away in the direction the lens faces; in flight, how steeply the skier does. */
+  private descent(s: SimState, yaw: number): number {
+    const h = Math.hypot(s.vel.x, s.vel.z);
+    if (!s.grounded && h > 2) return clamp(-s.vel.y / h, -0.3, 1.1);
+    return clamp((s.normal.x * Math.sin(yaw) - s.normal.z * Math.cos(yaw)) / Math.max(0.3, s.normal.y), -0.3, 1.1);
+  }
   private wantFov(s: SimState): number { return this.calm ? 64 : lerp(60, 74, smooth(0, 36, s.speed)) + (s.grounded ? 0 : 2); }
   private wantShift(s: SimState): number { return (s.lean / MAX_LEAN) * 2.2; }
 
@@ -66,28 +71,34 @@ export class CameraRig {
   }
 
   private title(w: SimWorld): void {
-    const h0 = w.hf.height(0, 0), sway = this.calm ? 0 : 0.06 * Math.sin((this.time / 9) * Math.PI * 2);
-    this.eye.set(2.6 + sway, h0 + 6.7 + sway * 0.4, 3.4); this.look.set(0.4, h0 - 6.3, -29.6);
-    this.apply(64, 0);
+    const h0 = w.hf.height(0, 0), sway = this.calm ? 0 : 0.06 * Math.sin((this.time / 9) * Math.PI * 2), tall = 1 - smooth(0.55, 1.5, this.cam.aspect);   // a tall frame moves in behind the skier
+    this.eye.set(2.3 - 1.5 * tall + sway, h0 + 5.0 + sway * 0.4, 2.5); this.look.set(0.8 - 0.3 * tall, h0 - 1.9, -26);
+    this.apply(71, 0);
   }
 
   private chase(s: SimState, w: SimWorld, dt: number): void {
     const { pos, vel } = s, vh = Math.hypot(vel.x, vel.z), soft = s.grounded ? 1 : 0.6;
     const target = s.crashT > 0 || vh < 1.5 ? (vh < 1.5 ? s.heading : this.yaw.x) : Math.atan2(vel.x, -vel.z);
-    const yaw = this.yaw.x = this.yaw.step(this.yaw.x + angleDiff(target, this.yaw.x), dt * soft);
-    const slope = this.slope.step(this.descent(s), dt), k = smooth(0, 33, this.speed.step(s.speed, dt));
+    const yaw = this.yaw.x = this.yaw.step(this.yaw.x + angleDiff(frame(target), this.yaw.x), dt * soft);
+    const slope = this.slope.step(this.descent(s, yaw), dt), k = smooth(0, 33, this.speed.step(s.speed, dt));
     const shift = this.shift.step(this.wantShift(s), dt), rise = this.rise.step(s.grounded ? 0 : 0.7, dt);
-    const back = 5.2 + 1.3 * k, high = 2.4 - 0.3 * k + rise, dx = Math.sin(yaw), dz = -Math.cos(yaw);
+    const back = 4.6 + 0.75 * k, high = 2.05 - 0.25 * k + rise, dx = Math.sin(yaw), dz = -Math.cos(yaw);
     // Vertical follow is slightly soft so rollers read as motion instead of camera jitter.
     const y = this.base.x = clamp(this.base.step(pos.y, dt * 1.6), pos.y - 1.2, pos.y + 1.2);
-    this.eye.set(pos.x - dx * back, y + back * slope * 0.74 + high, pos.z - dz * back);
+    // On a traverse the lens swings round behind the skis and climbs a little, so the grooves lie open to view while it still looks down the fjord.
+    const turn = Math.abs(yaw) / (42 * DEG), behind = yaw * (1 + 0.32 * turn * turn), bx = Math.sin(behind), bz = -Math.cos(behind);
+    this.eye.set(pos.x - bx * back, y + back * slope * 0.74 + high + 0.80 * turn * turn, pos.z - bz * back);
     this.clear(s, w, dt);
     this.hitT += dt;
     if (this.hitT < 0.35) this.eye.y -= this.hitA * Math.sin(this.hitT * 7 * Math.PI * 2 * 0.5) * Math.exp(-this.hitT * 7) * 1.6;
     const ahead = 9;
-    this.look.set(pos.x + dx * ahead - dz * shift, y - ahead * slope * 0.56 + 0.9 + 0.4 * rise, pos.z + dz * ahead + dx * shift);
+    this.look.set(pos.x + dx * ahead - dz * shift, y - ahead * slope * 0.40 + 1.38 + 0.4 * rise, pos.z + dz * ahead + dx * shift);
+    // On a traverse the lens may be lifted high over the slope: tip it down until the boots clear the lower edge.
+    const fov = this.fov.step(this.wantFov(s), dt), flat = Math.hypot(this.look.x - this.eye.x, this.look.z - this.eye.z);
+    const boots = Math.atan2(this.eye.y - pos.y, Math.hypot(pos.x - this.eye.x, pos.z - this.eye.z)), pitch = boots - fov * 0.5 * DEG * lerp(0.79, 0.60, smooth(0.25, 0.8, Math.abs(shift) / 2.2));
+    this.look.y = Math.min(this.look.y, this.eye.y - Math.tan(Math.min(pitch, 1.2)) * flat);
     const roll = this.calm ? 0 : clamp(this.roll.step(s.crashT > 0 ? 0 : s.lean * 0.22, dt), -9 * DEG, 9 * DEG);
-    this.apply(this.fov.step(this.wantFov(s), dt), roll);
+    this.apply(fov, roll);
   }
 
   /** Lifts the eye clear of the snow at itself and along the sight line: up fast, down slowly. */
@@ -131,6 +142,12 @@ export class CameraRig {
 }
 
 const _z = new Vector3(0, 0, 1);
+
+/**
+ * Lens bearing for a direction of travel. Small turns are followed almost fully; a traverse swings the view at most
+ * ~40 degrees off the fjord, so the way down never leaves the frame and the skier shows a three-quarter side.
+ */
+const frame = (travel: number): number => 42 * DEG * Math.tanh(travel / (48 * DEG));
 
 /** Low over the water beside the pier: cabins, gold columns, aurora, and the mountain just skied. */
 export function arrivalView(v: VillageLayout, t: number, eye: Vector3, look: Vector3): void {

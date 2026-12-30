@@ -20,7 +20,7 @@ export class GameUi {
     this.drawer = new Drawer(this.layer, act);
   }
 
-  setSeed(s: string): void { this.hud.setSeed(s); }
+  setSeed(s: string, profile: [number, number][]): void { this.hud.setSeed(s); this.hud.setProfile(profile); }
   setMuted(m: boolean): void { this.drawer.setMuted(m); }
   summit(): void { this.title.show(); this.hud.setLive(false); this.hud.clearFlash(); this.card.hide(); this.arrived = false; }
   run(): void { this.title.melt(); this.hud.setLive(true); }

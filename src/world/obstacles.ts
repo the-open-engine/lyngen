@@ -17,20 +17,12 @@ export class ObstacleField {
     if (c) c.push(o); else this.cells.set(k, [o]);
   }
 
-  private visitCell(k: number, fn: (o: Obstacle) => boolean | void): boolean {
-    const c = this.cells.get(k);
-    if (!c) return false;
-    for (let n = 0; n < c.length; n++) if (fn(c[n]) === true) return true;
-    return false;
-  }
-
   /** Calls fn for each obstacle whose edge may lie within `reach` of the point. Stops early when fn returns true. */
   near(x: number, z: number, reach: number, fn: (o: Obstacle) => boolean | void): boolean {
     const span = Math.ceil((reach + this.maxR) / CELL), ci = Math.floor(x / CELL), cj = Math.floor(z / CELL);
-    for (let i = ci - span; i <= ci + span; i++) {
-      for (let j = cj - span; j <= cj + span; j++) {
-        if (this.visitCell(key(i, j), fn)) return true;
-      }
+    for (let i = ci - span; i <= ci + span; i++) for (let j = cj - span; j <= cj + span; j++) {
+      const c = this.cells.get(key(i, j));
+      if (c) for (let n = 0; n < c.length; n++) if (fn(c[n]) === true) return true;
     }
     return false;
   }

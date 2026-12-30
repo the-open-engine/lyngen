@@ -4,10 +4,6 @@ export type Rgb = readonly [number, number, number];
 /** Up to two bones per vertex: [bone, weight, bone, weight]. */
 export type Skin = readonly [number, number, number, number];
 
-export interface BoxSpec { cx: number; cy: number; cz: number; sx: number; sy: number; sz: number; col: Rgb }
-export interface LimbSpec { a: Vector3; b: Vector3; ra: number; rb: number; sides: number; col: Rgb; skin?: Skin; cap?: boolean }
-export interface LoftTriSpec { a: Vector3; b: Vector3; c: Vector3; col: Rgb; skin: Skin; centre: Vector3 }
-
 const X = new Vector3(), Y = new Vector3(), Z = new Vector3();
 
 /** Small triangle-soup builder for the `aCol` prop shader. Positions go through the current matrix. */
@@ -26,35 +22,34 @@ export class GeoBuilder {
   }
 
   /** Flat triangle, counter-clockwise from outside. */
-  tri(a: Vector3, b: Vector3, c: Vector3, col: Rgb): void {
+  tri(a: Vector3, b: Vector3, c: Vector3, col: Rgb, skin?: Skin): void {
     X.copy(a).applyMatrix4(this.m); Y.copy(b).applyMatrix4(this.m); Z.copy(c).applyMatrix4(this.m);
     const n = new Vector3().subVectors(Y, X).cross(new Vector3().subVectors(Z, X)).normalize();
-    this.vert(X, n, col); this.vert(Y, n, col); this.vert(Z, n, col);
+    this.vert(X, n, col, skin); this.vert(Y, n, col, skin); this.vert(Z, n, col, skin);
   }
 
-  /** Triangle whose normals blend from flat toward radial about the origin. */
-  softTri(a: Vector3, b: Vector3, c: Vector3, col: Rgb, soft: number): void {
-    const n = new Vector3().subVectors(b, a).cross(new Vector3().subVectors(c, a)).normalize();
-    for (const p of [a, b, c]) this.vert(p, p.clone().normalize().lerp(n, 1 - soft).normalize(), col);
+  /** Triangle with a normal, colour and alpha of its own at each corner. */
+  paint(p: readonly [Vector3, Vector3, Vector3], n: readonly [Vector3, Vector3, Vector3], c: readonly [Rgb, Rgb, Rgb], a: readonly [number, number, number]): void {
+    for (let i = 0; i < 3; i++) { this.alpha = a[i]; this.vert(p[i], n[i], c[i]); }
+    this.alpha = 0;
   }
 
   /** Skinned triangle with normals pointing away from `centre`, for shells such as a goggle lens. */
-  loftTri(spec: LoftTriSpec): void {
-    for (const p of [spec.a, spec.b, spec.c]) this.vert(p, new Vector3().subVectors(p, spec.centre).normalize(), spec.col, spec.skin);
+  loftTri(a: Vector3, b: Vector3, c: Vector3, col: Rgb, skin: Skin, centre: Vector3): void {
+    for (const p of [a, b, c]) this.vert(p, new Vector3().subVectors(p, centre).normalize(), col, skin);
   }
 
-  quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Rgb): void { this.tri(a, b, c, col); this.tri(a, c, d, col); }
+  quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Rgb, skin?: Skin): void { this.tri(a, b, c, col, skin); this.tri(a, c, d, col, skin); }
 
   /** Axis-aligned box from centre and full size. */
-  box(spec: BoxSpec): void {
-    const { cx, cy, cz, sx, sy, sz, col } = spec;
+  box(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, col: Rgb, skin?: Skin): void {
     const x = sx / 2, y = sy / 2, z = sz / 2, p = (a: number, b: number, c: number) => new Vector3(cx + a * x, cy + b * y, cz + c * z);
-    this.quad(p(-1, -1, 1), p(1, -1, 1), p(1, 1, 1), p(-1, 1, 1), col);
-    this.quad(p(1, -1, -1), p(-1, -1, -1), p(-1, 1, -1), p(1, 1, -1), col);
-    this.quad(p(1, -1, 1), p(1, -1, -1), p(1, 1, -1), p(1, 1, 1), col);
-    this.quad(p(-1, -1, -1), p(-1, -1, 1), p(-1, 1, 1), p(-1, 1, -1), col);
-    this.quad(p(-1, 1, 1), p(1, 1, 1), p(1, 1, -1), p(-1, 1, -1), col);
-    this.quad(p(-1, -1, -1), p(1, -1, -1), p(1, -1, 1), p(-1, -1, 1), col);
+    this.quad(p(-1, -1, 1), p(1, -1, 1), p(1, 1, 1), p(-1, 1, 1), col, skin);
+    this.quad(p(1, -1, -1), p(-1, -1, -1), p(-1, 1, -1), p(1, 1, -1), col, skin);
+    this.quad(p(1, -1, 1), p(1, -1, -1), p(1, 1, -1), p(1, 1, 1), col, skin);
+    this.quad(p(-1, -1, -1), p(-1, -1, 1), p(-1, 1, 1), p(-1, 1, -1), col, skin);
+    this.quad(p(-1, 1, 1), p(1, 1, 1), p(1, 1, -1), p(-1, 1, -1), col, skin);
+    this.quad(p(-1, -1, -1), p(1, -1, -1), p(1, -1, 1), p(-1, -1, 1), col, skin);
   }
 
   /**
@@ -89,8 +84,7 @@ export class GeoBuilder {
   }
 
   /** Tapered round limb between two points. */
-  limb(spec: LimbSpec): void {
-    const { a, b, ra, rb, sides, col, skin, cap = true } = spec;
+  limb(a: Vector3, b: Vector3, ra: number, rb: number, sides: number, col: Rgb, skin?: Skin, cap = true): void {
     this.loft([ring(a, b, ra, sides), ring(a, b, rb, sides, true)], () => col, skin && (() => skin), cap);
   }
 

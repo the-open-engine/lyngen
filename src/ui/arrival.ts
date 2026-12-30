@@ -1,21 +1,22 @@
 import { el, fmtTime } from './dom';
+import { Figures } from './glyphs';
 
 /** Quiet result card at the shoreline. */
 export class ArrivalCard {
   private root = el('div', 'arrival');
-  private time = el('b'); private best = el('p');
+  private time = new Figures('huge'); private best = el('p');
 
   constructor(parent: HTMLElement, onRestart: () => void, onSeed: () => void) {
     const again = el('button', '', '', el('kbd', '', 'R'), document.createTextNode(' ski again')), peak = el('button', '', '', el('kbd', '', 'P'), document.createTextNode(' new peak'));
     again.type = peak.type = 'button';
-    again.addEventListener('click', onRestart); peak.addEventListener('click', onSeed);
-    this.root.append(this.time, this.best, el('div', '', '', again, peak));
+    again.addEventListener('click', () => { again.blur(); onRestart(); }); peak.addEventListener('click', () => { peak.blur(); onSeed(); });
+    this.root.append(el('p', 'arrival-place', 'At the fjord'), this.time.node, this.best, el('div', '', '', again, peak));
     this.root.inert = true;
     parent.append(this.root);
   }
 
   show(time: number, best: number, isBest: boolean): void {
-    this.time.textContent = fmtTime(time);
+    this.time.set(fmtTime(time));
     this.best.textContent = isBest ? 'Your best on this peak' : `Best ${fmtTime(best)}`;
     this.reveal();
   }

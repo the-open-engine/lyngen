@@ -8,7 +8,7 @@ export class Heightfield {
   constructor(m: Mountain) {
     for (let k = 0, j = 0; j < GRID.nz; j++) for (let i = 0; i < GRID.nx; i++)
       this.data[k++] = m.height(GRID.x0 + i * GRID.step, GRID.z0 - j * GRID.step);
-    fillHollows(this.data, GRID);
+    fillHollows(this.data);
   }
   /** Samples the exact rendered LOD0 triangle (diagonal b-c), so skis never float or sink. */
   height(x: number, z: number): number {

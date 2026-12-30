@@ -346,7 +346,7 @@ One function decides output: `target = muted ? 0 : paused || hidden ? 0 : blurre
 The worst cases do not coincide: trees and village are far away while the terrain peak occurs. Expect 90–160k in play.
 
 - **JS tick:** average ≤4 ms, p95 ≤10 ms. No allocation inside `sim.step`; reuse scratch vectors.
-- **GPU:** no post-processing chain, no planar reflection pass, no shadow map beyond the 512² skier target.
+- **GPU (Stage 2):** no post-processing chain, no planar reflection pass, no shadow map beyond the 512² skier target. Stage 3 adds the first two; see §14.
 - **Skier shadow:** 8 × 8 m orthographic camera along the moon vector, 512² target with a `DepthTexture`, skier on its own layer, `MeshDepthMaterial` override, compare in the terrain shader.
 - **SwiftShader, for reference:** the prototype took ~260 ms per 1280×720 frame, so the harness sees about 3–4 fps. Judge smoothness on a real GPU and `tickMs` anywhere.
 
@@ -428,3 +428,21 @@ Where the code differs from the plan above, the code is right:
 - **Camera:** chase sits 5.2–6.5 m back with a flatter pitch, so the sky stays in frame on steep ground. The opening camera is higher and further back, with the whole skier visible.
 - **Powder:** puffs are shaded like small clouds and depth-tested slightly nearer the lens, so they never slice into the slope.
 - **Extra modules:** `core/{showcase,crashTest}.ts`, `shaders/{materials,effects.glsl}.ts`, `world/{placement,villageLayout,villageMesh,treeGeometry,geoBuilder,props,arrivalPilot}.ts`, `ui/{gameUi,dom}.ts`.
+
+## 14. As built (Stage 3)
+
+Stage 3 replaced the look and kept the simulation. `physics/` and `terrain/{mountain,heightfield,drainage}.ts` are unchanged, so the slope and the handling match Stage 2. `world/placement.ts` keeps every Stage 2 tree and boulder, then adds the couloir groves (`flank`) from their own random stream; they are real obstacles, at least 21 m from the line. Where this section contradicts §9 or the bible's shader listings, this section is right.
+
+- **Render path** (`src/render/`): the scene draws into a half-float target (`post.ts`), then a five-level bloom at 20% and one ACES grade that also writes sRGB. Materials output linear HDR and must not include three's tone-mapping or colour-space chunks.
+- **Detail maps** (`detail.ts`, `bake.glsl.ts`): noise, wind-crust, gabbro and wave maps are rendered once on the GPU, 512², tileable, mip-mapped. Any material that includes `COMMON` must supply `uNoise`.
+- **Mirror** (`mirror.ts`): a half-resolution planar reflection, drawn only below 48 m and within 420 m of the village. It skips terrain beyond 640 m and the closest prop detail levels. Elsewhere the fjord reflects the sky function, the aurora panorama and a baked horizon.
+- **Far range** (`farRange.ts`): eight polar sectors with their own baked light map. Far-shore lamps live in one azimuth texture (`farShore.ts`), so `uL` holds only the 12 slots for village lamps.
+- **Triangle governor:** `Props.update(cam, spare, mirrored)` shrinks tree detail distances until props fit what is left over. `game.ts` takes the fixed share (figure, village, massif, mirror) from the last frame's measured total, so there is no estimate to keep in step. A fixed viewpoint does not show the worst case; measure a whole descent, every frame, until the arrival camera has settled.
+- **Aerial haze** (`sky.glsl.ts`): clear for the first 3 km, then a steep power curve, so the far side separates into shore slopes, main wall and back range. The far field is also clipped to a maximum gradient (`FarRange.settle`), which rules out slab-sided spires.
+- **Shared snow** (`SNOW` in `common.glsl.ts`): slopes, spruce loads and boulder caps use one painted ramp. A spruce tier is a pleated skirt whose `aCol.a - 1` runs from trunk to hem; on stone `aCol.a` is the share of snow.
+- **Pose:** the simulation edges fully at any speed. `pose.ts` scales the visible lean by speed and keeps hips and knees clear of the real slope; physics never reads it.
+- **Chase bearing:** the camera follows small turns almost fully but swings at most about 40 degrees off the fjord on a traverse, so the way down stays in frame.
+- **Quality tier** (`quality.ts`): a real GPU gets 4x MSAA and 8x anisotropy throughout. A software rasteriser (SwiftShader, llvmpipe) gets 2x anisotropy, and *while a run is moving* drops MSAA, may scale down to 80%, and redraws the aurora every fourth frame. Title, showcase and arrival views always render in full. Live harness frames therefore look slightly rougher than the same moment on a GPU.
+- **Scarf** (`scarf.ts`): two Verlet tails, stepped at 90 Hz from airspeed. Cosmetic only; the simulation never reads it.
+- **Sound:** carve and skid are panned to the loaded edge, gusts move the wind bands, a vent whistle enters above ~60% speed, and small waves lap near the pier. The one-shot limit is now 16.
+- **Interface:** the word mark and every figure are inline SVG strokes (`glyphs.ts`), so they do not depend on installed fonts. The HUD line is the seed's real elevation profile, and the drawer previews each seed's ridge (`skyline.ts`).

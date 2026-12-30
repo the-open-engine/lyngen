@@ -1,15 +1,18 @@
 import {
   Box3, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, DataTexture, DataUtils, Frustum, Group, HalfFloatType, LinearFilter,
-  Matrix4, Mesh, RedFormat, RepeatWrapping, RGBAFormat, UnsignedByteType, Vector3, type PerspectiveCamera, type ShaderMaterial,
+  LinearMipmapLinearFilter, Matrix4, Mesh, RedFormat, RepeatWrapping, RGBAFormat, UnsignedByteType, Vector3, type PerspectiveCamera, type ShaderMaterial,
 } from 'three';
 import type { ResourceScope } from '../core/scope';
 import { smooth } from '../core/math';
-import { makeFarHeight } from './farRange';
+import { FAR_FRAME } from '../shaders/terrain.glsl';
+import { FAR, type FarRange } from './farRange';
 import { GRID, type Heightfield } from './heightfield';
 import type { Mountain } from './mountain';
 
 const N = 80, COLS = 6, ROWS = 10, SKIRT = 25;
-const STRIDES = [1, 2, 4, 8], RANGES = [60, 320, 900];
+const STRIDES = [1, 2, 4, 8], RANGES = [36, 200, 700];
+/** Slopes further away than this never fill enough of the reflection to earn a draw call. */
+const MIRROR_REACH = 640;
 
 /** One index buffer with four LOD ranges, shared by every tile. */
 function buildIndex(): { index: BufferAttribute; ranges: { start: number; count: number }[] } {
@@ -42,11 +45,14 @@ interface Tile { mesh: Mesh; box: Box3; lod: number }
 export class TerrainMesh {
   readonly group = new Group();
   private tiles: Tile[] = [];
+  private range: Mesh[];
+  /** Triangles the main view draws from the near tiles and the far range. */
+  triangles = 0;
   private ranges;
   private frustum = new Frustum();
   private m = new Matrix4();
 
-  constructor(hf: Heightfield, mountain: Mountain, near: ShaderMaterial, far: ShaderMaterial, scope: ResourceScope) {
+  constructor(hf: Heightfield, mountain: Mountain, range: FarRange, mat: { terrain: ShaderMaterial; outer: ShaderMaterial; far: ShaderMaterial }, scope: ResourceScope) {
     const { index, ranges } = buildIndex(), { nx, step, x0, z0 } = GRID, g = hf.data;
     this.ranges = ranges;
     for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
@@ -67,16 +73,29 @@ export class TerrainMesh {
       const geo = scope.add(new BufferGeometry());
       geo.setAttribute('position', new BufferAttribute(pos, 3));
       geo.setIndex(index);
-      const mesh = new Mesh(geo, near);
+      const mesh = new Mesh(geo, mat.terrain);
       mesh.frustumCulled = false; mesh.matrixAutoUpdate = false;
       this.group.add(mesh);
       this.tiles.push({ mesh, box, lod: 3 });
     }
-    this.group.add(buildOuter(mountain, far, scope), buildFar(mountain.seed, far, scope));
+    this.range = buildFar(range, mat.far, scope);
+    this.group.add(buildOuter(mountain, mat.outer, scope), ...this.range);
+  }
+
+  /** Coarse index ranges for the mirror pass, which is half resolution and rippled. */
+  mirror(cam: PerspectiveCamera): void {
+    this.frustum.setFromProjectionMatrix(this.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    for (const t of this.tiles) {
+      const d = t.box.distanceToPoint(cam.position), r = this.ranges[d < 160 ? 2 : 3];
+      t.mesh.visible = d < MIRROR_REACH && this.frustum.intersectsBox(t.box); t.mesh.geometry.setDrawRange(r.start, r.count);
+    }
+    for (const m of this.range) m.geometry.setDrawRange(FAR_FULL, FAR_LITE);
   }
 
   update(cam: PerspectiveCamera): void {
     this.frustum.setFromProjectionMatrix(this.m.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    this.triangles = 0;
+    for (const m of this.range) { m.geometry.setDrawRange(0, FAR_FULL); if (this.frustum.intersectsObject(m)) this.triangles += FAR_FULL / 3; }
     for (const t of this.tiles) {
       t.mesh.visible = this.frustum.intersectsBox(t.box);
       const d = t.box.distanceToPoint(cam.position);
@@ -85,6 +104,7 @@ export class TerrainMesh {
       t.lod = want;
       const r = this.ranges[want];
       t.mesh.geometry.setDrawRange(r.start, r.count);
+      if (t.mesh.visible) this.triangles += r.count / 3;
     }
   }
 }
@@ -122,37 +142,50 @@ function buildOuter(m: Mountain, mat: ShaderMaterial, scope: ResourceScope): Mes
   return mesh;
 }
 
-function buildFar(seed: string, mat: ShaderMaterial, scope: ResourceScope): Mesh {
-  const height = makeFarHeight(seed), W = 241, H = 41, pos = new Float32Array(W * H * 3), span = 135 * Math.PI / 180;
-  for (let j = 0, k = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    const az = -span + (2 * span * i) / (W - 1), D = 2400 + 5200 * Math.pow(j / (H - 1), 1.25);
-    const x = Math.sin(az) * D, z = -800 - Math.cos(az) * D;
-    pos[k++] = x; pos[k++] = height(x, z); pos[k++] = z;
+/** Index counts of a far sector: every quad, then every other row and column. */
+const FAR_FULL = 64 * 40 * 6, FAR_LITE = 32 * 20 * 6;
+
+/** Eight azimuth sectors, so the half of the range behind the camera is never drawn. */
+function buildFar(range: FarRange, mat: ShaderMaterial, scope: ResourceScope): Mesh[] {
+  const SECTORS = 8, SI = 3, SJ = 8, cols = (FAR.w - 1) / SI / SECTORS + 1, rows = (FAR.h - 1) / SJ + 1, out: Mesh[] = [], idx: number[] = [];
+  for (const q of [1, 2]) for (let j = 0; j < rows - 1; j += q) for (let i = 0; i < cols - 1; i += q) { const a = j * cols + i, b = a + q, c = a + q * cols, d = c + q; idx.push(a, b, c, b, d, c); }
+  const index = new BufferAttribute(new Uint16Array(idx), 1);
+  // The third row of every column sits on dry land's edge and the rows above fan out from there, so the waterline is a clean curve.
+  const D1 = FAR_FRAME.r1, shore = Array.from({ length: SECTORS * (cols - 1) + 1 }, (_, i) => range.shoreline(-FAR_FRAME.span + (2 * FAR_FRAME.span * i * SI) / (FAR.w - 1)));
+  for (let s = 0; s < SECTORS; s++) {
+    const pos = new Float32Array(cols * rows * 3);
+    for (let j = 0, k = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const c = s * (cols - 1) + i, az = -FAR_FRAME.span + (2 * FAR_FRAME.span * c * SI) / (FAR.w - 1), S = shore[c];
+      const D = j === 0 ? S - 160 : j === 1 ? S - 14 : S + (D1 - S) * Math.pow((j - 2) / (rows - 3), 1.22), x = Math.sin(az) * D, z = FAR_FRAME.z - Math.cos(az) * D;
+      pos[k++] = x; pos[k++] = j < 2 ? -22 + 16 * j : range.height(x, z); pos[k++] = z;
+    }
+    const geo = scope.add(new BufferGeometry());
+    geo.setAttribute('position', new BufferAttribute(pos, 3)); geo.setIndex(index); geo.computeBoundingSphere();
+    const mesh = new Mesh(geo, mat);
+    mesh.matrixAutoUpdate = false;
+    out.push(mesh);
   }
-  const mesh = new Mesh(scope.add(gridGeometry(pos, W, H, () => true)), mat);
-  mesh.matrixAutoUpdate = false;
-  mesh.frustumCulled = false;
-  return mesh;
+  return out;
 }
 
 /** Baked normal, moon visibility and occlusion, addressed in grid space. */
-export function lightingTexture(map: Uint8Array, scope: ResourceScope): DataTexture {
-  const t = scope.add(new DataTexture(map, GRID.nx, GRID.nz, RGBAFormat, UnsignedByteType));
-  t.magFilter = t.minFilter = LinearFilter;
+export function lightingTexture(map: Uint8Array, w: number, h: number, scope: ResourceScope): DataTexture {
+  const t = scope.add(new DataTexture(map, w, h, RGBAFormat, UnsignedByteType));
+  t.magFilter = LinearFilter; t.minFilter = LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4;
   t.wrapS = t.wrapT = ClampToEdgeWrapping;
   t.needsUpdate = true;
   return t;
 }
 
 /** Sine of the far range's elevation by azimuth, seen from the shore; the water reflects this silhouette. */
-export function horizonTexture(seed: string, eye: Vector3, scope: ResourceScope): DataTexture {
-  const height = makeFarHeight(seed), W = 1024, data = new Uint16Array(W);
+export function horizonTexture(range: FarRange, eye: Vector3, scope: ResourceScope): DataTexture {
+  const W = 2048, data = new Uint16Array(W);
   for (let i = 0; i < W; i++) {
     const az = ((i + 0.5) / W - 0.5) * 6.2832, sx = Math.sin(az), sz = -Math.cos(az);
     let best = 0;
-    if (Math.abs(az) < 2.3) for (let D = 2400; D <= 7400; D += 120) {
+    if (Math.abs(az) < 2.3) for (let D = 2800; D <= 9600; D += 80) {
       const x = sx * D, z = -800 + sz * D, dx = x - eye.x, dz = z - eye.z;
-      best = Math.max(best, (height(x, z) - eye.y) / Math.hypot(dx, dz));
+      best = Math.max(best, (range.height(x, z) - eye.y) / Math.hypot(dx, dz));
     }
     data[i] = DataUtils.toHalfFloat(best / Math.sqrt(1 + best * best));
   }

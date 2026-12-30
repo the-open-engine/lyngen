@@ -56,13 +56,15 @@ export function makeShot(p: ShowcasePreset, w: World): Shot {
         start: { x: lip.x - Math.sin(h) * 30, d: lip.d - 30, heading: h, speed: 20 }, time: 2.6,
         controls: (_, c) => { c.steer = 0; },
         until: s => -s.pos.z >= lip.d + 8,
-        pin: s => { s.pos.y = Math.max(s.pos.y, hf.height(s.pos.x, s.pos.z) + 2.4); s.grounded = false; s.airtime = 0.8; s.vel.y = Math.max(s.vel.y, 0.5); s.lean = 0; },
+        pin: s => { s.pos.y = Math.max(s.pos.y, hf.height(s.pos.x, s.pos.z) + 3.0); s.grounded = false; s.airtime = 0.8; s.vel.y = Math.max(s.vel.y, 0.5); s.lean = 0; },
         camera: {
           kind: 'fixed', place: (s, _w, eye, look) => {
             const yaw = Math.atan2(s.vel.x, -s.vel.z), dx = Math.sin(yaw), dz = -Math.cos(yaw);
-            eye.set(s.pos.x - dx * 7 - dz * 3, s.pos.y + 1, s.pos.z - dz * 7 + dx * 3);
-            eye.y = Math.max(eye.y, hf.height(eye.x, eye.z) + 0.9);
-            look.set(s.pos.x + dx * 5, s.pos.y + 0.1, s.pos.z + dz * 5);
+            // Crouched in the snow beside the take-off, so the figure flies against the far range and the lights.
+            eye.set(s.pos.x - dx * 4.4 - dz * 2.7, 0, s.pos.z - dz * 4.4 + dx * 2.7);
+            eye.y = hf.height(eye.x, eye.z) + 0.75;
+            const rise = Math.atan2(s.pos.y + 0.9 - eye.y, 5.2), pitch = Math.min(12, Math.max(-7, rise / DEG + 9)) * DEG;
+            look.set(s.pos.x + dx * 6, eye.y + 10.7 * Math.tan(pitch), s.pos.z + dz * 6);
             return 62;
           },
         },
@@ -75,9 +77,9 @@ export function makeShot(p: ShowcasePreset, w: World): Shot {
       pin: s => { s.lean = 38 * DEG; },
       camera: {
         kind: 'fixed', place: (s, _w, eye, look) => {
-          eye.set(s.pos.x + 2.6, s.pos.y + 1.5, s.pos.z + 1.9);
-          eye.y = Math.max(eye.y, hf.height(eye.x, eye.z) + 0.7);
-          look.set(s.pos.x + 0.1, s.pos.y + 0.75, s.pos.z);
+          eye.set(s.pos.x + 2.9, s.pos.y + 0.62, s.pos.z + 2.0);
+          eye.y = Math.max(eye.y, hf.height(eye.x, eye.z) + 0.55);
+          look.set(s.pos.x + 0.25, s.pos.y + 1.18, s.pos.z);
           return 52;
         },
       },
