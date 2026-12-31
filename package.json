@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "capture:core": "node tools/capture.mjs --phase core",
     "capture:aaa": "node tools/capture.mjs --phase aaa",
-    "capture:final": "node tools/capture.mjs --phase final"
+    "capture:final": "node tools/capture.mjs --phase final",
+    "playtest": "node tools/simulate.mjs"
   },
   "dependencies": {
     "three": "^0.175.0"
