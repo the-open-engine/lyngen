@@ -1,87 +1,314 @@
-import { Group, InstancedMesh, Matrix4, Quaternion, Vector3, type BufferGeometry, type PerspectiveCamera } from 'three';
-import type { ResourceScope } from '../core/scope';
-import type { Materials } from '../shaders/materials';
-import type { Placed, Placement } from './placement';
-import { birchGeometry, boulderGeometry, spruceGeometry, type Detail } from './treeGeometry';
+import * as THREE from 'three';
+import type { Disposer } from '../core/Disposer.ts';
+import { COLOR } from '../core/config.ts';
+import { Rng } from '../core/rng.ts';
+import { MeshBuilder, at } from '../render/MeshBuilder.ts';
+import { worldMaterial, type GlobalUniforms } from '../render/globals.ts';
+import { DEPTH_FRAG, DEPTH_INSTANCED_VERT, GLOW_FRAG, GLOW_VERT, PROP_FRAG, PROP_VERT, ROCK_FRAG, ROCK_VERT } from '../shaders/objects.glsl.ts';
+import type { HeightField } from './heightfield.ts';
+import type { Spine } from './profile.ts';
+import type { Lantern, Rock } from './scatter.ts';
 
-const FAR = 900, REFILL = 12;
-/** Detail distances shrink through these steps until the trees fit the triangles they are given. */
-const SCALES = [1, 0.86, 0.72, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0];
+const MAX_ROCKS = 220;
+const MAX_LANTERNS = 14;
 
-interface Set { items: Placed[]; mats: Matrix4[]; lods: { mesh: InstancedMesh; to: number; tris: number }[]; dist: Float32Array }
+export class Rocks {
+  readonly mesh: THREE.InstancedMesh;
+  readonly shadow: THREE.InstancedMesh;
 
-/** Instanced trees and boulders. Instances are re-sorted into detail levels as the camera travels. */
-export class Props {
-  readonly group = new Group();
-  private sets: Set[] = [];
-  private last = new Vector3(1e9, 0, 0);
-  private lastDir = new Vector3();
-  private dir = new Vector3();
-  private n = [0, 0, 0, 0]; private scale = 1; private spare = 0; private mirrored = false;
-  /** Triangles in the current instance lists, counting the mirror pass while it runs. */
-  triangles = 0;
-  /** Detail levels too close to the camera to appear in the fjord; the mirror pass skips them. */
-  readonly close: InstancedMesh[] = [];
-
-  constructor(p: Placement, mat: Materials, scope: ResourceScope) {
-    const q = new Quaternion(), up = new Vector3(0, 1, 0), lean = new Quaternion(), axis = new Vector3();
-    const place = (list: Placed[], wide: (t: Placed) => number, tilt: number) => list.map(t => {
-      axis.set(Math.cos(t.yaw * 3), 0, Math.sin(t.yaw * 3));
-      q.setFromAxisAngle(up, t.yaw).premultiply(lean.setFromAxisAngle(axis, (t.tilt - 0.5) * tilt));
-      if (t.nx !== undefined && t.nz !== undefined) q.setFromAxisAngle(up, t.yaw).premultiply(lean.setFromUnitVectors(up, axis.set(t.nx, Math.sqrt(1 - t.nx * t.nx - t.nz * t.nz), t.nz)));
-      const w = wide(t);
-      return new Matrix4().compose(new Vector3(t.x, t.y, t.z), q, new Vector3(w, t.s, w));
-    });
-    const lod = (geo: (d: Detail) => BufferGeometry, m: Materials['tree'], count: number, to: number[]) => to.map((d, i) => {
-      const g = scope.add(geo(i as Detail)), mesh = scope.add(new InstancedMesh(g, m, Math.max(1, count)));
-      mesh.frustumCulled = false; mesh.count = 0; mesh.visible = false;
-      this.group.add(mesh);
-      return { mesh, to: d, tris: (g.index ? g.index.count : g.getAttribute('position').count) / 3 };
-    });
-    this.sets.push(
-      { items: p.spruce, mats: place(p.spruce, t => t.s * (0.95 + 0.45 * t.vary), 0.09), lods: lod(spruceGeometry, mat.tree, p.spruce.length, [55, 135, 260, FAR]), dist: new Float32Array(p.spruce.length) },
-      { items: p.birch, mats: place(p.birch, t => t.s * (0.95 + 0.4 * t.vary), 0.3), lods: lod(birchGeometry, mat.birch, p.birch.length, [70, FAR * 0.42]), dist: new Float32Array(p.birch.length) },
-      { items: p.boulders, mats: place(p.boulders, t => t.s * (0.95 + 0.3 * t.vary), 0.5), lods: lod(boulderGeometry, mat.stone, p.boulders.length, [40, 160, 600]), dist: new Float32Array(p.boulders.length) },
-    );
-    for (const { lods } of this.sets) this.close.push(...lods.slice(0, -2).map(l => l.mesh));
+  constructor(globals: GlobalUniforms) {
+    const g = new THREE.IcosahedronGeometry(1, 1);
+    const p = g.getAttribute('position');
+    const v = new THREE.Vector3();
+    for (let i = 0; i < p.count; i++) {
+      v.fromBufferAttribute(p, i);
+      // Same offset for coincident corners keeps the soup watertight.
+      const h = Math.sin(v.x * 12.9 + v.y * 78.2 + v.z * 37.7) * 43758.5;
+      const k = 0.78 + 0.34 * (h - Math.floor(h));
+      v.multiplyScalar(k);
+      p.setXYZ(i, v.x, Math.max(-0.15, v.y * 0.5 + 0.42), v.z);
+    }
+    this.mesh = new THREE.InstancedMesh(g, worldMaterial(globals, ROCK_VERT, ROCK_FRAG), MAX_ROCKS);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 2;
+    const depth = new THREE.ShaderMaterial({ vertexShader: DEPTH_INSTANCED_VERT, fragmentShader: DEPTH_FRAG });
+    this.shadow = new THREE.InstancedMesh(g, depth, MAX_ROCKS);
+    this.shadow.instanceMatrix = this.mesh.instanceMatrix;
+    this.shadow.frustumCulled = false;
   }
 
-  /** Re-sorts instances once the camera has moved or turned enough. `spare` is the triangle allowance for all props. */
-  update(cam: PerspectiveCamera, spare = 80000, mirrored = false): void {
-    cam.getWorldDirection(this.dir);
-    if (cam.position.distanceToSquared(this.last) < REFILL * REFILL && this.dir.dot(this.lastDir) > 0.985 && this.triangles <= spare && mirrored === this.mirrored && (this.scale === 1 || spare < this.spare * 1.2)) return;
-    this.spare = spare; this.mirrored = mirrored;
-    this.last.copy(cam.position); this.lastDir.copy(this.dir);
-    const { n, dir } = this, { x: cx, y: cy, z: cz } = cam.position;
-    for (const { items, dist } of this.sets) for (let i = 0; i < items.length; i++) {
-      const t = items[i], dx = t.x - cx, dy = t.y - cy, dz = t.z - cz, d2 = dx * dx + dy * dy + dz * dz, along = dx * dir.x + dy * dir.y + dz * dir.z;
-      // Behind the eye, or well outside a generous view cone.
-      dist[i] = along < -25 || (d2 > 1600 && along * along < d2 * 0.16) ? Infinity : Math.sqrt(d2);
+  set(rocks: readonly Rock[]): void {
+    const n = Math.min(MAX_ROCKS, rocks.length);
+    for (let i = 0; i < n; i++) {
+      const r = rocks[i];
+      const wide = 0.95 + r.shape * 0.2;
+      this.mesh.setMatrixAt(i, at(r.x, r.y, r.z, 0, r.yaw, (r.shape - 0.5) * 0.3, r.radius * wide, r.height * 1.08, r.radius * (2 - wide)));
     }
-    let scale = 1;
-    for (const k of SCALES) { scale = k; if (this.count(k, mirrored) <= spare) break; }
-    this.scale = scale; this.triangles = 0;
-    for (const s of this.sets) {
-      n.fill(0);
-      for (let i = 0; i < s.items.length; i++) { const k = level(s, s.dist[i], scale); if (k >= 0) s.lods[k].mesh.setMatrixAt(n[k]++, s.mats[i]); }
-      s.lods.forEach(({ mesh, tris }, k) => { mesh.count = n[k]; mesh.visible = n[k] > 0; mesh.instanceMatrix.needsUpdate = true; this.triangles += n[k] * cost(s, k, tris, mirrored); });
-    }
-  }
-
-  private count(scale: number, mirrored: boolean): number {
-    let sum = 0;
-    for (const s of this.sets) for (let i = 0; i < s.dist.length; i++) { const k = level(s, s.dist[i], scale); if (k >= 0) sum += cost(s, k, s.lods[k].tris, mirrored); }
-    return sum;
+    this.mesh.count = this.shadow.count = n;
+    this.mesh.instanceMatrix.needsUpdate = true;
   }
 }
 
-/** The coarsest two levels are drawn again in the mirror. */
-const cost = (s: Set, k: number, tris: number, mirrored: boolean) => (mirrored && k >= s.lods.length - 2 ? 2 : 1) * tris;
+/** Storm lanterns hung from bamboo poles set in stone cairns. */
+export class Lanterns {
+  readonly mesh: THREE.InstancedMesh;
+  private readonly lit: THREE.InstancedBufferAttribute;
+  private list: readonly Lantern[] = [];
+  private readonly level = new Float32Array(MAX_LANTERNS);
 
-/** Detail level at distance `d`, or -1 when out of sight. The outer limit barely moves: a bare hillside shows more than a coarse tree. */
-function level(s: Set, d: number, scale: number): number {
-  const last = s.lods.length - 1;
-  if (d > s.lods[last].to * (0.85 + 0.15 * scale)) return -1;
-  for (let k = 0; k < last; k++) if (d <= s.lods[k].to * scale) return k;
-  return last;
+  constructor(globals: GlobalUniforms) {
+    const b = new MeshBuilder('aux');
+    const stone = new THREE.Color(0x3a4356);
+    const snow = new THREE.Color(0xdce9fa);
+    const wood = new THREE.Color(0x6e5a44);
+    const iron = new THREE.Color(0x1c2028);
+    const rng = new Rng('cairn');
+    for (let i = 0; i < 7; i++) {
+      const y = 0.10 + i * 0.105;
+      const r = 0.44 - i * 0.045;
+      b.add(new THREE.IcosahedronGeometry(1, 0), at(rng.range(-0.06, 0.06), y, rng.range(-0.06, 0.06), rng.range(-0.2, 0.2), rng.range(0, 6), 0, r, 0.10, r * 0.9), stone, 0, 0);
+    }
+    b.add(new THREE.SphereGeometry(0.2, 7, 4, 0, 6.3, 0, 1.5), at(0, 0.76, 0, 0, 0, 0, 1, 0.4, 1), snow, 0, 0);
+    b.add(new THREE.CylinderGeometry(0.018, 0.024, 2.2, 5), at(0, 1.1, 0), wood, 0, 0);
+    b.box(0.46, 0.03, 0.03, at(0.2, 2.14, 0), wood);
+    b.add(new THREE.CylinderGeometry(0.07, 0.085, 0.22, 7), at(0.38, 1.84, 0), new THREE.Color(1, 1, 1), 5.5, 0);
+    b.add(new THREE.ConeGeometry(0.13, 0.12, 7), at(0.38, 2.01, 0), iron, 0, 0);
+    b.add(new THREE.CylinderGeometry(0.1, 0.1, 0.03, 7), at(0.38, 1.72, 0), iron, 0, 0);
+    const g = b.build();
+    this.lit = new THREE.InstancedBufferAttribute(new Float32Array(MAX_LANTERNS), 1);
+    this.lit.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('iLit', this.lit);
+    this.mesh = new THREE.InstancedMesh(g, worldMaterial(globals, PROP_VERT, PROP_FRAG), MAX_LANTERNS);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 2;
+  }
+
+  set(list: readonly Lantern[]): void {
+    this.list = list;
+    list.forEach((l, i) => this.mesh.setMatrixAt(i, at(l.x, l.y - 0.06, l.z, 0, l.x < 0 ? 0.3 : 2.8, 0)));
+    this.mesh.count = list.length;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.level.fill(0);
+  }
+
+  /** Eases each flame toward its state and hands the four nearest to the snow shader. */
+  update(lit: Uint8Array, x: number, z: number, dt: number, globals: GlobalUniforms, glow: Glow): void {
+    for (let i = 0; i < this.list.length; i++) {
+      const target = lit[i] ? 1 : 0;
+      this.level[i] += (target - this.level[i]) * Math.min(1, dt * 5);
+      (this.lit.array as Float32Array)[i] = this.level[i];
+      glow.setPower(i, 0.42 + this.level[i] * 1.5);
+    }
+    this.lit.needsUpdate = true;
+    const slots = globals.uLanterns.value;
+    const used = [-1, -1, -1, -1];
+    for (let k = 0; k < 4; k++) {
+      let best = -1;
+      let bestD = 1e9;
+      for (let i = 0; i < this.list.length; i++) {
+        if (used.includes(i)) continue;
+        const d = Math.hypot(this.list[i].x - x, this.list[i].z - z + 12);
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      }
+      used[k] = best;
+      if (best >= 0) {
+        const l = this.list[best];
+        slots[k].set(l.x, l.y + 1.8, l.z, bestD < 95 ? 0.22 + this.level[best] * 0.75 : 0);
+      } else slots[k].set(0, -999, 0, 0);
+    }
+  }
+}
+
+/** All warm halos in one additive draw: lanterns first, then village windows. */
+export class Glow {
+  points: THREE.Points | null = null;
+  private readonly material: THREE.ShaderMaterial;
+  private attr: THREE.BufferAttribute | null = null;
+
+  constructor(pixels: { value: number }) {
+    this.material = new THREE.ShaderMaterial({
+      vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true,
+    });
+    this.material.uniforms = { uPixels: pixels };
+  }
+
+  build(lanterns: readonly Lantern[], windows: readonly THREE.Vector4[], disposer: Disposer): THREE.Points {
+    const n = lanterns.length + windows.length;
+    const pos = new Float32Array(n * 3);
+    const glow = new Float32Array(n * 4);
+    lanterns.forEach((l, i) => {
+      pos.set([l.x + (l.x < 0 ? 0.36 : -0.36), l.y + 1.78, l.z], i * 3);
+      glow.set([2.6, 0.4, 0, 0], i * 4);
+    });
+    windows.forEach((w, k) => {
+      const i = lanterns.length + k;
+      pos.set([w.x, w.y, w.z], i * 3);
+      glow.set([5.5, w.w, 0, 0], i * 4);
+    });
+    const g = disposer.track(new THREE.BufferGeometry());
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.attr = new THREE.BufferAttribute(glow, 4);
+    this.attr.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('glow', this.attr);
+    this.points = new THREE.Points(g, this.material);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 14;
+    return this.points;
+  }
+
+  setPower(i: number, v: number): void {
+    if (!this.attr) return;
+    (this.attr.array as Float32Array)[i * 4 + 1] = v;
+    this.attr.needsUpdate = true;
+  }
+}
+
+/** Red rorbuer on stilts, a pier and a moored sjark, laid out along the shore each seed. */
+export class Village {
+  readonly material: THREE.ShaderMaterial;
+  readonly windows: THREE.Vector4[] = [];
+  /** (x, z, unused, strength) for the water streaks. */
+  readonly streaks: THREE.Vector4[] = Array.from({ length: 12 }, () => new THREE.Vector4());
+
+  constructor(globals: GlobalUniforms) {
+    this.material = worldMaterial(globals, PROP_VERT, PROP_FRAG);
+  }
+
+  build(rng: Rng, field: HeightField, spine: Spine, disposer: Disposer, globals: GlobalUniforms): THREE.Mesh {
+    this.windows.length = 0;
+    const b = new MeshBuilder('aux');
+    const cx = spine.x(1900);
+    const count = 11;
+    const side = rng.sign();
+    for (let i = 0; i < count; i++) {
+      // Six on the near side, five on the other, leaving open water straight ahead of the finish.
+      const s = i % 2 === 0 ? side : -side;
+      const k = Math.floor(i / 2);
+      const x = cx + s * (19 + k * 14.5 + rng.range(-1.5, 1.5));
+      const front = k % 2 === 0;
+      const along = front ? rng.range(1921, 1926) : rng.range(1904, 1910);
+      this.cabin(b, rng, x, along, field, front, rng.range(-0.16, 0.16) - s * 0.10, i);
+    }
+    this.pier(b, cx + side * 11, 1921);
+    this.boat(b, cx + side * 17.5, 1951, side * 0.35);
+    const g = disposer.track(b.build());
+    const mesh = new THREE.Mesh(g, this.material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 3;
+    globals.uVillage.value.set(cx, 3, -1916, 1);
+    return mesh;
+  }
+
+  private cabin(b: MeshBuilder, rng: Rng, x: number, s: number, field: HeightField, stilts: boolean, yaw: number, index: number): void {
+    const red = new THREE.Color(COLOR.rorbu).multiplyScalar(rng.range(0.82, 1.12));
+    const trim = new THREE.Color(COLOR.trim);
+    const snow = new THREE.Color(0xdce9fa);
+    const dark = new THREE.Color(0x1a1d26);
+    const amber = new THREE.Color(1, 1, 1);
+    const w = rng.range(5.4, 6.8);
+    const d = rng.range(7.2, 9.2);
+    const h = rng.range(2.7, 3.2);
+    const ground = field.height(x, -s);
+    const base = stilts ? Math.max(1.35, ground + 0.8) : ground + 0.5;
+    const root = at(x, base, -s, 0, yaw, 0);
+    const put = (m: THREE.Matrix4): THREE.Matrix4 => m.premultiply(root);
+    for (const sx of [-1, 0, 1]) {
+      for (const sz of [-1, 0, 1]) {
+        b.add(new THREE.CylinderGeometry(0.13, 0.15, base + 3, 5), put(at(sx * (w / 2 - 0.3), -(base + 3) / 2, sz * (d / 2 - 0.3))), dark, 0, 0);
+      }
+    }
+    b.box(w + 0.7, 0.18, d + 1.5, put(at(0, -0.05, 0)), new THREE.Color(0x4a4038));
+    b.box(w, h, d, put(at(0, h / 2, 0)), red, 0, 0.32);
+    const pitch = 0.80;
+    const rise = (w / 2) * Math.tan(pitch);
+    const gable = new THREE.BufferGeometry();
+    const gp: number[] = [];
+    for (const z of [d / 2, -d / 2]) {
+      const f = Math.sign(z);
+      const tri = [[-w / 2, h, z], [w / 2, h, z], [0, h + rise, z]];
+      if (f < 0) tri.reverse();
+      for (const p of tri) gp.push(...p);
+    }
+    gable.setAttribute('position', new THREE.Float32BufferAttribute(gp, 3));
+    gable.computeVertexNormals();
+    gable.setAttribute('uv', new THREE.Float32BufferAttribute(gp.filter((_, i) => i % 3 !== 2), 2));
+    b.add(gable, put(at(0, 0, 0)), red, 0, 0.32);
+    const slant = w / 2 / Math.cos(pitch) + 0.55;
+    for (const sx of [-1, 1]) {
+      const mx = (sx * (w / 2 + 0.2)) / 2;
+      const my = h + rise / 2 - 0.02;
+      b.box(slant, 0.12, d + 0.9, put(at(mx, my, 0, 0, 0, -sx * pitch)), dark);
+      b.box(slant - 0.06, 0.30, d + 0.8, put(at(mx + sx * 0.12, my + 0.19, 0, 0, 0, -sx * pitch)), snow);
+      for (const sz of [-1, 1]) {
+        b.box(slant, 0.2, 0.07, put(at(mx, my - 0.08, sz * (d / 2 + 0.44), 0, 0, -sx * pitch)), trim);
+        b.box(0.16, h, 0.16, put(at(sx * (w / 2 + 0.01), h / 2, sz * (d / 2 + 0.01))), trim);
+      }
+    }
+    b.box(0.6, 1.3, 0.6, put(at(w * 0.16, h + rise + 0.25, -d * 0.18)), new THREE.Color(0x5b4a48));
+    b.box(0.74, 0.16, 0.74, put(at(w * 0.16, h + rise + 0.96, -d * 0.18)), snow);
+    const world = new THREE.Vector3();
+    const window = (px: number, py: number, pz: number, ry: number, ww: number, wh: number, power: number): void => {
+      b.box(ww + 0.24, wh + 0.24, 0.05, put(at(px, py, pz, 0, ry, 0)), trim);
+      const nx = Math.sin(ry) * 0.04;
+      const nz = Math.cos(ry) * 0.04;
+      b.box(ww, wh, 0.05, put(at(px + nx, py, pz + nz, 0, ry, 0)), amber, power, 0);
+      b.box(0.05, wh, 0.03, put(at(px + nx * 1.9, py, pz + nz * 1.9, 0, ry, 0)), trim);
+      b.box(ww, 0.05, 0.03, put(at(px + nx * 1.9, py + wh * 0.12, pz + nz * 1.9, 0, ry, 0)), trim);
+      world.set(px + nx * 9, py, pz + nz * 9).applyMatrix4(root);
+      this.windows.push(new THREE.Vector4(world.x, world.y, world.z, 0.55));
+    };
+    // Uphill face looks at the skier, the far face at the water.
+    window(-w * 0.24, 1.62, d / 2 + 0.03, 0, 1.0, 1.05, rng.range(2.4, 3.6));
+    window(w * 0.24, 1.62, d / 2 + 0.03, 0, 1.0, 1.05, rng.range(2.0, 3.4));
+    window(0, h + rise * 0.36, d / 2 + 0.03, 0, 0.72, 0.72, rng.range(1.6, 3.2));
+    window(w * 0.2, 1.62, -d / 2 - 0.03, Math.PI, 1.1, 1.05, 3.2);
+    const facing = Math.sign(-x) || 1;
+    window((facing * w) / 2 + facing * 0.03, 1.62, d * 0.18, (facing * Math.PI) / 2, 1.0, 1.05, 3.0);
+    b.box(0.95, 2.0, 0.08, put(at(-w * 0.02, 1.0, d / 2 + 0.03)), new THREE.Color(0x24464c));
+    this.streaks[index].set(x, -s - d / 2, 0, stilts ? 1 : 0.55);
+  }
+
+  private pier(b: MeshBuilder, x: number, s: number): void {
+    const wood = new THREE.Color(0x574a40);
+    const snow = new THREE.Color(0xc4d6ee);
+    b.box(2.6, 0.16, 34, at(x, 1.05, -(s + 15)), wood, 0, 0.4);
+    b.box(2.3, 0.10, 33.6, at(x, 1.17, -(s + 15)), snow);
+    b.box(9, 0.16, 3, at(x, 1.05, -(s + 32)), wood, 0, 0.4);
+    b.box(8.7, 0.1, 2.7, at(x, 1.17, -(s + 32)), snow);
+    for (let i = 0; i < 9; i++) for (const sx of [-1.15, 1.15]) b.add(new THREE.CylinderGeometry(0.12, 0.14, 5, 5), at(x + sx, -1.1, -(s + 1 + i * 3.9)), new THREE.Color(0x2c2826), 0, 0);
+    for (const k of [6, 22]) {
+      b.add(new THREE.CylinderGeometry(0.05, 0.06, 2.6, 5), at(x + 1.15, 2.3, -(s + k)), wood, 0, 0);
+      b.add(new THREE.SphereGeometry(0.16, 8, 6), at(x + 1.15, 3.65, -(s + k)), new THREE.Color(1, 1, 1), 5, 0);
+      this.windows.push(new THREE.Vector4(x + 1.15, 3.65, -(s + k), 0.6));
+    }
+    this.streaks[11].set(x + 1.15, -(s + 22), 0, 0.8);
+  }
+
+  /** Small coastal fishing boat, white hull with a wheelhouse aft. */
+  private boat(b: MeshBuilder, x: number, s: number, yaw: number): void {
+    const root = at(x, 0.35, -s, 0, yaw, 0);
+    const put = (m: THREE.Matrix4): THREE.Matrix4 => m.premultiply(root);
+    const hull = new THREE.CylinderGeometry(1.75, 1.1, 1.7, 14, 1);
+    const p = hull.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      const z = p.getZ(i);
+      const bow = z < 0 ? 1 + 0.35 * Math.min(1, (z / 1.7) ** 2) : 1;
+      p.setX(i, p.getX(i) * (z < 0 ? 1 - 0.45 * (z / 1.75) ** 2 : 1));
+      p.setZ(i, z * 2.6 * bow);
+      if (z < 0) p.setY(i, p.getY(i) + (p.getY(i) > 0 ? 0.65 * (z / 1.75) ** 2 : 0));
+    }
+    hull.computeVertexNormals();
+    b.add(hull, put(at(0, 0.2, 0)), new THREE.Color(0xd9dee6), 0, 0, (q, c) => { if (q.y < -0.2) c.setHex(0x1b4a68); });
+    b.box(1.9, 1.75, 2.0, put(at(0, 1.95, 1.7)), new THREE.Color(0xe9e4da));
+    b.box(2.2, 0.14, 2.4, put(at(0, 2.88, 1.7)), new THREE.Color(0xdce9fa));
+    b.box(1.5, 0.55, 0.06, put(at(0, 2.3, 0.68)), new THREE.Color(1, 1, 1), 2.4, 0);
+    b.add(new THREE.CylinderGeometry(0.05, 0.07, 4.4, 5), put(at(0, 3.0, -1.4)), new THREE.Color(0x6e5a44), 0, 0);
+    b.add(new THREE.CylinderGeometry(0.035, 0.05, 3.6, 4), put(at(0, 2.9, 0, -1.05)), new THREE.Color(0x6e5a44), 0, 0);
+    b.add(new THREE.SphereGeometry(0.12, 7, 5), put(at(0, 5.25, -1.4)), new THREE.Color(1, 1, 1), 5, 0);
+    const top = new THREE.Vector3(0, 5.25, -1.4).applyMatrix4(root);
+    this.windows.push(new THREE.Vector4(top.x, top.y, top.z, 0.6));
+  }
 }

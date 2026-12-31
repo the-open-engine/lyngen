@@ -1,49 +1,117 @@
-import { COMMON } from './common.glsl';
+import { COMMON } from './common.glsl.ts';
 
-/** Sky gradient, aurora lookup and aerial haze. Included by every lit material. */
-export const SKY = /* glsl */ `
-const float AZ=3.14159, EL=1.31; // full circle, 0..75deg
-vec2 aurUv(vec3 d){return vec2(atan(d.x,-d.z)/(2.*AZ)+.5, asin(clamp(d.y,-1.,1.))/EL);}
-uniform sampler2D uAur;uniform vec3 uMoon;
-vec3 skyBase(vec3 d){
-  float e=max(d.y,0.);
-  vec3 zen=vec3(.0042,.0095,.0310), mid=vec3(.0115,.0300,.0840), low=vec3(.0390,.0860,.1780), hor=vec3(.0820,.1320,.2150);
-  vec3 c=mix(hor,low,smoothstep(0.,.075,e));c=mix(c,mid,smoothstep(.05,.33,e));c=mix(c,zen,smoothstep(.20,.80,e));
-  // the last of the day sits in the fjord mouth: rose at the waterline, lavender above it
-  float west=max(dot(normalize(vec3(d.x,0,d.z)),normalize(vec3(.30,0,-.95))),0.);west*=west;west*=west;
-  c=mix(c,vec3(.330,.185,.170),.46*west*exp(-e*21.));c=mix(c,vec3(.120,.095,.190),.38*west*exp(-pow((e-.085)*13.,2.)));
-  float m=max(dot(d,uMoon),0.);c+=vec3(.10,.15,.22)*(pow(m,12.)*.34+pow(m,220.)*.8);
-  return c;}
-vec3 skyFull(vec3 d){return skyBase(d)+texture2D(uAur,aurUv(d)).rgb*step(0.,d.y);}
-float hazeAmount(float l,float y,float camY){
-  // Clear air up close, then planes: the shore slopes keep their darks, the main wall half dissolves, the back range is nearly sky.
-  float low=exp(-max(y,0.)/170.),mist=exp(-max(y,0.)/38.)*smoothstep(1500.,3600.,l),deep=max(l-3000.,0.)/1900.;
-  return 1.-exp(-l*(.000028+.000075*low*mix(1.,.62,clamp(camY/900.,0.,1.)))-deep*sqrt(deep)-mist*.34);}
-vec3 hazeTint(vec3 d,float l){return mix(vec3(.0360,.0820,.1820),skyBase(normalize(vec3(d.x,.060,d.z)))*vec3(.84,.89,.96),smoothstep(2600.,6600.,l));}
-vec3 aerial(vec3 col,vec3 cam,vec3 p){vec3 v=p-cam;float l=length(v);return mix(col,hazeTint(v/l,l),hazeAmount(l,p.y,cam.y));}
-`;
-
-/** Sky dome vertex stage: a unit sphere that ignores camera translation. */
-export const skyVS = /* glsl */ `
+export const SKY_VERT = /* glsl */ `
+uniform mat4 uInvProj;
+uniform mat4 uInvView;
 varying vec3 vDir;
-void main(){vDir=position;gl_Position=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);gl_Position.z=0.;}   // z = 0 keeps the dome clear of the mirror's oblique near plane
+void main() {
+  gl_Position = vec4(position.xy, 1.0, 1.0);
+  vec4 v = uInvProj * vec4(position.xy, 1.0, 1.0);
+  vDir = (uInvView * vec4(v.xyz / v.w, 0.0)).xyz;
+}
 `;
 
-/** Sky dome: gradient, curtains, thin cloud and two magnitudes of stars. */
-export const skyFS = /* glsl */ `
-varying vec3 vDir;uniform float uTime;${COMMON}${SKY}
-vec3 stars(vec3 d,float scale,float power,float size){
-  vec2 q=vec2(atan(d.x,-d.z)*cos(asin(d.y)),asin(d.y))*scale;vec2 id=floor(q);vec2 r=h22(id);
-  float m=pow(h21(id+7.),power),tw=.75+.25*sin(uTime*(1.5+3.*r.x)+r.y*40.);
-  float s=smoothstep(size,.0,length(fract(q)-.15-.7*r))*m*tw;
-  return mix(vec3(.70,.82,1.),vec3(1.,.88,.74),step(.82,r.y))*s;}
-void main(){vec3 d=normalize(vDir);vec3 a=texture2D(uAur,aurUv(d)).rgb*step(0.,d.y),c=skyBase(d);
-  // wisps of high cloud catching the moon near the horizon
-  float az=atan(d.x,-d.z),w=texture2D(uNoise,vec2(az*.42+uTime*.0006,d.y*3.1+.13*sin(az*1.7))).r;
-  float cl=smoothstep(.52,.86,w)*exp(-pow((d.y-.125)*8.5,2.));c=mix(c,c*1.15+vec3(.030,.036,.058),cl*.75);
-  float dim=smoothstep(.05,.26,d.y)*(1.-smoothstep(.10,.55,a.g))*(1.-cl*.8);
-  float band=exp(-pow(dot(d,normalize(vec3(.55,.42,.40)))*3.2,2.));                       // the Milky Way, barely
-  c+=(stars(d,88.,11.,.115)*1.7+stars(d,190.,mix(9.,3.6,band),.17)*.42)*dim+vec3(.010,.013,.024)*band*w*dim;
-  gl_FragColor=vec4(c+a,1.);
+export const SKY_FRAG = /* glsl */ `
+${COMMON}
+varying vec3 vDir;
+void main() {
+  vec3 d = normalize(vDir);
+  vec3 col = skyBase(d);
+  vec3 aur = auroraAt(d, 0.0);
+  float glow = dot(aur, vec3(0.33));
+
+  if (d.y > 0.01) {
+    vec3 a = abs(d);
+    vec2 uv = a.y > a.x && a.y > a.z ? d.xz / a.y : a.x > a.z ? d.zy / a.x + 3.0 : d.xy / a.z + 7.0;
+    vec2 g = uv * 46.0;
+    vec2 id = floor(g);
+    float h = hash21(id);
+    if (h > 0.90) {
+      vec2 o = vec2(hash21(id + 11.3), hash21(id + 5.9)) * 0.7 + 0.15;
+      float r = length(fract(g) - o);
+      float mag = pow((h - 0.90) * 10.0, 3.0);
+      float tw = 0.82 + 0.18 * sin(uTime * (1.0 + h * 3.0) + h * 900.0);
+      col += mix(vec3(0.75, 0.86, 1.0), vec3(1.0, 0.88, 0.74), hash21(id + 2.2)) * smoothstep(0.055 + mag * 0.045, 0.0, r)
+        * (0.35 + mag * 1.7) * tw * smoothstep(0.03, 0.30, d.y) / (1.0 + glow * 7.0);
+    }
+  }
+  float m = dot(d, uMoonDir);
+  if (m > 0.86) {
+    col += vec3(0.55, 0.68, 0.95) * (pow(m, 900.0) * 0.30 + pow(m, 60.0) * 0.07);
+    float disc = smoothstep(0.99986, 0.99991, m);
+    col = mix(col, vec3(2.1, 2.2, 2.3) * (0.80 + 0.35 * texture2D(uNoise, d.xy * 9.0).r), disc);
+  }
+  gl_FragColor = vec4(col + aur, 1.0);
+}
+`;
+
+/**
+ * Each curtain is a vertical sheet hanging over a wandering ground curve. For a view azimuth the sheet
+ * sits at distance D, so its hem and crown follow from tan(elevation) * D. Everything that depends only on
+ * azimuth is solved per column in the vertex shader; pixels do no texture reads at all.
+ */
+export const AURORA_VERT = /* glsl */ `
+precision highp float;
+uniform sampler2D uNoise;
+uniform float uClock;
+uniform vec4 uPhase;
+varying float vY;
+varying vec4 vReach;
+varying vec4 vPower;
+varying vec4 vTall;
+varying float vVeil;
+vec4 wave(float u, float k, float t) {
+  float az = u * 6.2831853;
+  float ph = uPhase.x + k * 2.1;
+  float bend = 0.62 * sin(az + ph + t * 0.6) + 0.30 * sin(az * 2.0 - ph * 1.7 - t * 0.8);
+  float fold = texture2D(uNoise, vec2(u * 2.0 + t * 0.10, 0.13 + k * 0.27 + t * 0.05)).r - 0.5;
+  float curl = texture2D(uNoise, vec2(u * 5.0 - t * 0.16, 0.61 + k * 0.19)).r - 0.5;
+  return vec4(bend + fold * 1.35 + curl * 0.42);
+}
+void main() {
+  float u = position.x * 0.5 + 0.5;
+  float t = uClock;
+  vY = position.y * 0.5 + 0.5;
+  for (int i = 0; i < 4; i++) {
+    float k = float(i);
+    float base = i == 0 ? 5.4 : i == 1 ? 3.1 : i == 2 ? 1.75 : 8.6;
+    float s0 = wave(u, k, t).x;
+    float s1 = wave(u + 0.0035, k, t).x;
+    float fold = clamp(abs(s1 - s0) * 30.0, 0.0, 1.0);
+    float ray = texture2D(uNoise, vec2((u + s0 * 0.05) * 7.0 + t * 0.07, k * 0.31 + 0.07)).a;
+    float ray2 = texture2D(uNoise, vec2((u + s0 * 0.05) * 3.0 - t * 0.05, k * 0.17 + 0.4)).r;
+    vReach[i] = base * exp(s0 * 0.62);
+    vTall[i] = 1.0 / (mix(0.55, 1.5, smoothstep(0.25, 0.75, ray2)) * mix(0.82, 1.2, ray));
+    float power = i == 0 ? 1.0 : i == 1 ? 0.66 : i == 2 ? 0.36 : 0.6;
+    vPower[i] = power * mix(0.74, 1.26, smoothstep(0.28, 0.72, ray)) * mix(0.18, 1.2, smoothstep(0.32, 0.66, ray2)) * (0.70 + 0.65 * fold);
+  }
+  vVeil = texture2D(uNoise, vec2(u + t * 0.03, 0.2)).r;
+  gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+export const AURORA_FRAG = /* glsl */ `
+precision highp float;
+varying float vY;
+varying vec4 vReach;
+varying vec4 vPower;
+varying vec4 vTall;
+varying float vVeil;
+const vec3 LOW = vec3(0.013, 0.523, 0.238);
+const vec3 CORE = vec3(0.202, 0.913, 0.434);
+const vec3 CROWN = vec3(0.262, 0.150, 0.807);
+void main() {
+  float y = vY * vY;
+  float tanEl = y / sqrt(max(1e-4, 1.0 - y * y));
+  vec4 p = (tanEl * vReach - 1.0) / vec4(1.9, 1.9, 1.9, 2.6);
+  vec4 q = max(p, vec4(0.0)) * vTall;
+  vec4 body = smoothstep(vec4(-0.10), vec4(0.05), p) * exp(-q * 3.0) + 0.15 * exp(-q * 1.1) * smoothstep(vec4(-0.05), vec4(0.3), p);
+  vec4 w = body * vPower;
+  vec4 core = exp(-q * 5.0);
+  vec4 crown = smoothstep(vec4(0.28), vec4(1.1), q) * 0.88;
+  vec4 keep = w * (1.0 - crown);
+  vec3 sum = LOW * dot(keep, 1.0 - core) + CORE * dot(keep, core) + CROWN * dot(w, crown);
+  sum += LOW * 0.05 * vVeil * smoothstep(0.02, 0.2, y) * (1.0 - smoothstep(0.35, 0.95, y));
+  gl_FragColor = vec4(sum * 0.50, 1.0);
 }
 `;

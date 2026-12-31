@@ -1,359 +1,459 @@
-import { PerspectiveCamera, Scene, Vector3, WebGLRenderer, type Mesh } from 'three';
-import { AudioEngine } from '../audio/audioEngine';
-import { CameraRig } from '../camera/cameraRig';
-import { FINISH_D, makeSimState, MAX_LEAN, SkierSim, STEP } from '../physics/skierSim';
-import type { Controls, SimEvent, SimState } from '../physics/types';
-import { bakeDetail } from '../render/detail';
-import { Mirror } from '../render/mirror';
-import { Post } from '../render/post';
-import { pickQuality, type Quality } from '../render/quality';
-import { createMaterials, type Materials } from '../shaders/materials';
-import { shared } from '../shaders/uniforms';
-import { SkierPose, type PoseContext } from '../skier/pose';
-import { Powder } from '../skier/powder';
-import { SkierRig } from '../skier/rig';
-import { Scarf } from '../skier/scarf';
-import { SKIER_LAYER, SkierShadow } from '../skier/shadow';
-import { Tracks } from '../skier/tracks';
-import { descentProfile } from '../terrain/skyline';
-import { GameUi } from '../ui/gameUi';
-import { pilotArrival } from '../world/arrivalPilot';
-import { Sky } from '../world/sky';
-import { Spindrift } from '../world/spindrift';
-import { buildWater } from '../world/water';
-import { World } from '../world/world';
-import { findCrashTarget } from './crashTest';
-import { Input } from './input';
-import { angleDiff, clamp, DEG, lerp, smooth } from './math';
-import { Perf } from './perf';
-import { ResourceScope } from './scope';
-import { makeShot, type ShowcasePreset } from './showcase';
+import { AudioEngine } from '../audio/AudioEngine.ts';
+import { CameraRig } from '../camera/CameraRig.ts';
+import { FALLBACK_PRESET, PRESETS } from '../camera/showcase.ts';
+import { SkierSim } from '../physics/SkierSim.ts';
+import { Flow, recordRun } from '../player/Flow.ts';
+import { SkierPose, type PoseView } from '../player/pose.ts';
+import { Skier } from '../player/Skier.ts';
+import { SnowFx } from '../player/SnowFx.ts';
+import { Tracks } from '../player/Tracks.ts';
+import { createGlobals } from '../render/globals.ts';
+import { Renderer } from '../render/Renderer.ts';
+import { Hud } from '../ui/Hud.ts';
+import { SECTIONS, sectionAt } from '../world/profile.ts';
+import { World } from '../world/World.ts';
+import { COURSE, DEFAULT_SEED, HIT, PHYS } from './config.ts';
+import { Input } from './Input.ts';
+import { PerfStats } from './PerfStats.ts';
+import { damp, lerp, wrapAngle } from './rng.ts';
+import type { CollisionTestResult, DebugState, GameMode, SectionId, SimInput } from './types.ts';
 
-export type Mode = 'summit' | 'run' | 'crash' | 'arrival' | 'showcase';
-/** Triangles per frame, and what the figure, village, massif and mirror pass take out of it before any tree is drawn. */
-const TRIANGLES = 206000, FIXED = 52000, MIRROR = 40000;
+const STEP_MS = PHYS.step * 1000;
+const IDLE: SimInput = { steer: 0, tuck: false, brake: true, popHeld: false, popPressed: false };
 
-export const DEFAULT_SEED = 'lyngen-001';
-
-export const cleanSeed = (s: unknown): string => String(s ?? '').trim().slice(0, 32) || DEFAULT_SEED;
-
-/** Owns every subsystem, the mode machine and the frame loop. */
+/** Mode machine and frame loop. Simulation is fixed-step; everything else reads its state and events. */
 export class Game {
-  /** Triangle bookkeeping behind the prop allowance: measured fixed cost, and what this frame planned to draw. */
-  private fixed = FIXED; private planned = 0; private mirrored = false;
-  readonly sim = new SkierSim();
-  readonly perf = new Perf();
-  readonly audio = new AudioEngine();
-  world!: World;
+  mode: GameMode = 'opening';
   paused = false;
-  /** Smoothed frame state: what is drawn, half a step behind the simulation at most. */
-  readonly view: SimState = makeSimState();
+  seed = DEFAULT_SEED;
+  private readonly globals = createGlobals();
+  private readonly renderer: Renderer;
+  private readonly world: World;
+  private readonly input: Input;
+  private readonly rig = new CameraRig();
+  private readonly audio = new AudioEngine();
+  private readonly hud: Hud;
+  private readonly skier: Skier;
+  private readonly pose = new SkierPose();
+  private readonly tracks: Tracks;
+  private readonly fx: SnowFx;
+  private readonly flow = new Flow();
+  private readonly perf = new PerfStats();
+  private readonly sim: SkierSim;
+  private readonly view: PoseView = { x: 0, y: 0, z: 0, yaw: 0, courseYaw: 0, time: 0, finished: 0 };
+  private readonly prev = { x: 0, y: 0, z: 0, yaw: 0 };
+  private last = 0;
+  private simTime = 0;
+  private time = 0;
+  private auroraClock = 0;
+  private shownFlow = 0.35;
+  private freshView = true;
+  private resultShown = false;
+  private raf = 0;
 
-  private scope = new ResourceScope();
-  private gl: WebGLRenderer;
-  private scene = new Scene();
-  private post: Post; private mirror: Mirror; private water: Mesh;
-  private mat: Materials; private quality: Quality;
-  private rig: CameraRig; private skier: SkierRig; private pose: SkierPose; private scarf: Scarf; private shadow: SkierShadow; private sky: Sky;
-  private spindrift: Spindrift; private input = new Input(); private ui: GameUi;
-  readonly tracks: Tracks; private powder: Powder;
-  private base: Exclude<Mode, 'crash'> = 'summit';
-  private controls: Controls = { steer: 0, tuck: 0, brake: 0, jump: false };
-  private prev = { x: 0, y: 0, z: 0, heading: 0 };
-  private acc = 0; private last = 0; private frameNo = 0; private raf = 0;
-  private ambient = 0; private simTime = 0; private arrivalT = 0; private carveHold = 0; private testT = 0;
-  private dpr = 1; private slowT = 0; private frameAvg = 16;
-  private ctx: PoseContext = { hf: null as never, time: 0, arrival: false, summit: true };
-  private footL = new Vector3(); private footR = new Vector3(); private eye = new Vector3(); private look = new Vector3();
-
-  constructor(private host: HTMLElement, seed: string) {
-    const gl = this.gl = new WebGLRenderer({ antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
-    gl.info.autoReset = false; gl.setClearColor(0x06142a, 1);
-    host.append(gl.domElement);
-    const { scope, scene } = this, mat = this.mat = createMaterials(scope);
-    const q = this.quality = pickQuality(gl);
-    bakeDetail(gl, scope, q.anisotropy); this.post = new Post(scope); this.mirror = new Mirror(scope); this.water = buildWater(mat, scope);
-    this.sky = new Sky(mat, scope); this.shadow = new SkierShadow(scope);
-    this.skier = new SkierRig(mat.skier, scope); this.pose = new SkierPose(this.skier);
-    this.scarf = new Scarf(mat, scope);
-    this.skier.mesh.layers.enable(SKIER_LAYER); this.scarf.mesh.layers.enable(SKIER_LAYER);
-    this.tracks = new Tracks(mat, scope); this.powder = new Powder(mat, scope); this.spindrift = new Spindrift(mat, scope);
-    scene.add(this.sky.dome, this.water, this.skier.root, this.scarf.mesh, this.tracks.mesh, this.powder.mesh, this.spindrift.mesh);
-    this.rig = new CameraRig();
-    this.ui = new GameUi(host, {
-      resume: () => this.setPaused(false), restart: () => this.restart(), seed: s => this.setSeed(s), mute: () => this.toggleMute(), openSeed: () => this.setPaused(true),
+  constructor(host: HTMLElement) {
+    this.renderer = new Renderer(host, this.globals);
+    this.world = new World(this.renderer.scene, this.renderer.shadowScene, this.globals, this.renderer.pixels);
+    this.skier = new Skier(this.globals);
+    this.tracks = new Tracks(this.globals);
+    this.fx = new SnowFx(this.globals, this.renderer.pixels);
+    this.renderer.scene.add(this.skier.mesh, this.tracks.mesh, this.fx.spray, this.fx.flakes);
+    this.renderer.shadowScene.add(this.skier.shadow);
+    this.hud = new Hud(host, {
+      resume: () => this.togglePause(),
+      restart: () => this.restart(),
+      newMountain: () => this.newMountain(),
     });
-    this.wire();
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    this.resize();
-    this.setSeed(seed);
-    this.last = performance.now();
-    this.raf = requestAnimationFrame(this.frame);
-  }
-
-  get mode(): Mode { return this.base === 'run' && this.sim.s.crashT > 0 ? 'crash' : this.base; }
-  get camera(): PerspectiveCamera { return this.rig.cam; }
-
-  private wire(): void {
-    const { input, audio } = this, onResize = () => { this.resize(); this.render(); };
-    input.onGesture = () => audio.unlock();
-    input.onCommand = k => {
-      if (k === 'restart') this.restart();
-      else if (k === 'pause') this.setPaused(!this.paused);
-      else this.toggleMute();
-    };
-    input.onPlayKey = () => {
-      if (this.base !== 'summit' || this.paused) return false;
-      this.startRun();
+    this.world.build(this.seed);
+    this.sim = new SkierSim(this.world.course);
+    this.input = new Input(this.renderer.canvas);
+    this.input.onUnlock = () => this.audio.unlock();
+    this.input.onAction = a => {
+      if (a === 'start') return this.start();
+      if (a === 'pause') return this.togglePause();
+      if (a === 'mute') this.audio.setMuted(!this.audio.muted);
+      else if (a === 'restart') this.restart();
+      else if (a === 'newSeed' && (this.paused || this.mode === 'finished')) this.newMountain();
       return true;
     };
-    input.onFocusChange = b => audio.setBlurred(b);
-    input.onHidden = h => { audio.setHidden(h); if (h && this.base === 'run') this.setPaused(true); this.last = performance.now(); };
-    window.addEventListener('resize', onResize);
-    this.scope.onDispose(() => window.removeEventListener('resize', onResize));
+    window.addEventListener('resize', () => this.renderer.resize());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && !this.paused && (this.mode === 'riding' || this.mode === 'recovering')) this.togglePause();
+    });
+    this.enterOpening();
   }
 
-  private resize(): void {
-    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
-    this.gl.setPixelRatio(this.dpr); this.gl.setSize(w, h, false);
-    this.rig.resize(w, h);
-    this.mat.glow.uniforms.uPx.value = this.mat.lamp.uniforms.uPx.value = h;
-    const pw = this.gl.domElement.width, ph = this.gl.domElement.height;
-    this.post.resize(pw, ph); this.mirror.resize(pw, ph);
+  run(): void {
+    this.last = this.simTime = performance.now();
+    const loop = (now: number): void => {
+      this.raf = requestAnimationFrame(loop);
+      this.frame(now);
+    };
+    this.raf = requestAnimationFrame(loop);
   }
 
-  // --- public actions, shared by keyboard, UI and the debug hook -------------------------------------------
+  stop(): void {
+    cancelAnimationFrame(this.raf);
+    this.input.dispose();
+    this.audio.dispose();
+    this.world.dispose();
+    this.renderer.gl.dispose();
+  }
 
-  /** Builds the new mountain first, so a failure leaves the current one untouched. */
-  setSeed(raw: string): void {
-    const seed = cleanSeed(raw), next = new World(seed, this.mat), old = this.world as World | undefined;
-    this.world = next; next.activate();
-    this.sky.setSeed(seed); this.ctx.hf = next.hf;
-    this.sim.setWorld(next.sim);
-    this.scene.add(next.group);
-    old?.dispose();
-    this.ui.setSeed(seed, descentProfile(next.mountain, (x, z) => next.hf.height(x, z), FINISH_D));
-    this.restart();
-    this.draw(0, true);
+  // Commands
+
+  private enterOpening(): void {
+    this.sim.setWorld(this.world.course);
+    this.resetRun();
+    this.mode = 'opening';
+    this.rig.setMode('opening', true);
+    this.hud.setCourse(this.world.course.lanterns, this.seed, this.sim.state.y);
+    this.hud.mode('opening');
+    this.perf.reset();
+  }
+
+  private resetRun(): void {
+    this.setPause(false);
+    this.input.clear();
+    this.flow.reset();
+    this.shownFlow = this.flow.value;
+    this.tracks.reset();
+    this.fx.reset();
+    this.pose.reset();
+    this.audio.resetRun();
+    this.hud.resetRun();
+    this.resultShown = false;
+    this.view.finished = 0;
+    this.freshView = true;
+    this.simTime = performance.now();
+    this.syncPrev();
+    this.renderer.setFull(false);
+    this.rig.snap(this.sim.state, this.world.course.field);
+  }
+
+  private syncPrev(): void {
+    const st = this.sim.state;
+    this.prev.x = st.x;
+    this.prev.y = st.y;
+    this.prev.z = st.z;
+    this.prev.yaw = st.yaw;
+  }
+
+  setSeed(seed: string): void {
+    this.seed = seed || DEFAULT_SEED;
+    this.world.build(this.seed);
+    this.enterOpening();
+  }
+
+  private newMountain(): void {
+    const names = ['jiekkevarre', 'store-lenangstind', 'trollvasstind', 'tafeltind', 'rornestind', 'isskardtind', 'sofiatind', 'daltind'];
+    const n = Math.floor(performance.now()) + names.indexOf(this.seed.split('.')[0]) + 1;
+    this.setSeed(`${names[n % names.length]}.${(n * 7919) % 997}`);
+  }
+
+  /** Returns true when this call actually started the run. */
+  start(): boolean {
+    if (this.paused || this.mode !== 'opening') return false;
+    this.mode = 'riding';
+    this.rig.setMode('chase', false);
+    this.hud.mode('riding');
+    this.perf.reset();
+    this.simTime = performance.now();
+    return true;
+  }
+
+  startRun(section?: SectionId): void {
+    const from = SECTIONS.find(x => x.id === section);
+    const top = !from || section === 'toppen';
+    this.sim.reset(top ? COURSE.startS : from.from + 4, top ? 0 : 50 / 3.6);
+    this.beginRiding();
   }
 
   restart(): void {
-    this.sim.reset(); this.base = 'summit'; this.testT = 0;
-    this.clearRun(); this.setPaused(false); this.syncView(true);
-    this.world.ghost.reset(); this.audio.reset(); this.input.dropLatches();
-    this.rig.toTitle(); this.ui.summit();
-    this.ctx.arrival = false; this.ctx.summit = true; this.snapPose();
+    this.sim.reset(COURSE.startS, 0);
+    this.beginRiding();
   }
 
-  startRun(): void {
-    if (this.base === 'run') { this.setPaused(false); return; }
-    if (this.base !== 'summit') this.restart();
-    this.setPaused(false);
-    this.base = 'run'; this.ctx.summit = false;
-    this.sim.pushOff();
-    this.rig.toChase(this.sim.s); this.ui.run();
+  private beginRiding(): void {
+    this.resetRun();
+    this.mode = 'riding';
+    this.rig.setMode('chase', true);
+    this.hud.mode('riding');
+    this.perf.reset();
   }
 
-  setPaused(p: boolean): void {
-    if (p && this.base === 'showcase') this.restart();
-    this.paused = p; this.audio.setPaused(p); this.input.dropLatches();
-    if (p) this.ui.pause(this.world.seed); else this.ui.unpause();
+  togglePause(): boolean {
+    if (this.mode === 'opening' || this.mode === 'showcase' || this.mode === 'finished') return false;
+    this.setPause(!this.paused);
+    return true;
   }
 
-  toggleMute(): void { this.audio.setMuted(!this.audio.muted); this.ui.setMuted(this.audio.muted); }
+  private setPause(on: boolean): void {
+    this.paused = on;
+    this.renderer.dim = on ? 1 : 0;
+    this.audio.setPaused(on);
+    this.hud.setPaused(on);
+    this.input.clear();
+    this.simTime = performance.now();
+  }
 
-  /** Freezes a deterministic moment. `restart()` returns to normal play. */
-  showcase(preset: ShowcasePreset): void {
-    this.restart();
-    const { sim, world, rig, view } = this, shot = makeShot(preset, world), c: Controls = { steer: 0, tuck: 0, brake: 0, jump: false };
-    this.base = 'showcase'; this.ambient = 12; this.ui.showcase();
-    sim.place(shot.start.x, -shot.start.d, shot.start.heading, shot.start.speed);
-    this.ctx.summit = shot.camera.kind === 'title'; this.ctx.arrival = shot.camera.kind === 'arrival';
-    this.syncView(true); this.snapPose();
-    for (let i = 0, n = Math.round(shot.time / STEP); i < n && !shot.until?.(sim.s); i++) {
-      shot.controls(i * STEP, c); sim.step(c); this.afterStep();
-      if (i % 2) { this.syncView(true); this.pose.update(view, this.ctx, STEP * 2); this.spray(STEP * 2); }
+  setShowcaseView(name: string): void {
+    const preset = PRESETS[name] ?? PRESETS[FALLBACK_PRESET];
+    const { course } = this.world;
+    const from = preset.start(course);
+    this.sim.reset(from.s, from.speed, from.lateral ?? 0);
+    this.resetRun();
+    this.mode = 'showcase';
+    this.hud.mode('hidden');
+    this.renderer.setFull(true);
+    this.time = 40;
+    this.globals.uTime.value = 40;
+    this.globals.uWind.value = 0.4;
+    const st = this.sim.state;
+    let t = 0;
+    let odd = false;
+    while (!preset.until(t, st, course) && t < 14) {
+      const input: SimInput = { steer: 0, tuck: false, brake: false, popHeld: false, popPressed: false, ...preset.input(t, st, course) };
+      this.sim.step(input);
+      this.drainEvents(true);
+      t += PHYS.step;
+      odd = !odd;
+      if (odd) continue;
+      this.time += PHYS.step * 2;
+      this.follow(1, PHYS.step * 2, true);
     }
-    shot.pin?.(sim.s, world);
-    this.syncView(true); this.snapPose();
-    if (shot.camera.kind === 'chase') { rig.toChase(view, true); for (let i = 0; i < 90; i++) rig.update(view, world.sim, world.layout, 1 / 30); }
-    else if (shot.camera.kind === 'arrival') { rig.toArrival(); for (let i = 0; i < 40; i++) rig.update(view, world.sim, world.layout, 0.1); }
-    else if (shot.camera.kind === 'fixed') { const fov = shot.camera.place(view, world, this.eye, this.look); rig.fix(this.eye, this.look, fov); }
-    this.ui.update(this.hudData());
-    this.draw(0, true);
+    if (preset.lights) this.sim.lanternLit.fill(1);
+    this.flow.value = this.shownFlow = preset.flow;
+    this.auroraClock = preset.aurora;
+    for (let i = 0; i < 90; i++) {
+      if (!st.finished && !preset.opening) break;
+      this.follow(1, 1 / 60, false);
+    }
+    const yaw = course.spine.yaw(-st.z);
+    const place = (o: readonly [number, number, number]): [number, number, number] => [
+      st.x + Math.cos(yaw) * o[0] + Math.sin(yaw) * o[2], st.y + o[1], st.z + Math.sin(yaw) * o[0] - Math.cos(yaw) * o[2],
+    ];
+    const eye = place(preset.shot.eye);
+    const target = place(preset.shot.target);
+    this.rig.frame(...eye, ...target, preset.shot.fov, this.renderer.aspect, course.field);
+    this.freshView = true;
+    this.perf.reset();
   }
 
-  /** Drives the skier into a real obstacle; the ordinary collision code does the rest. */
-  crashTest(): void {
-    if (this.base !== 'run' || this.sim.finished) { this.restart(); this.startRun(); }
-    this.setPaused(false);
-    const { sim } = this, t = findCrashTarget(this.world.sim, sim.s.pos.x, sim.s.pos.z);
-    if (t) { sim.place(t.x, t.z, t.heading, 14); this.tracks.lift(); this.syncView(true); this.rig.toChase(sim.s, true); this.testT = 1.5; }
-    else this.testT = STEP;
-  }
-
-  dispose(): void {
-    cancelAnimationFrame(this.raf);
-    this.world.dispose(); this.input.dispose(); this.audio.dispose(); this.ui.dispose(); this.scope.dispose(); this.gl.dispose(); this.gl.domElement.remove();
-  }
-
-  // --- frame -----------------------------------------------------------------------------------------------
-
-  private frame = (now: number): void => {
-    this.raf = requestAnimationFrame(this.frame);
-    const raw = Math.max(0, (now - this.last) / 1000), dt = Math.min(0.25, raw);
-    this.last = now;
-    this.draw(dt, false);
-    this.adaptResolution(raw);
-  };
-
-  private draw(dt: number, force: boolean): void {
-    const t0 = performance.now();
-    if (!force) this.command();
-    const live = !this.paused && this.base !== 'showcase';
-    if (live && dt > 0) this.advance(dt);
-    this.place(live ? dt : 0);
-    if (!force) this.perf.push(performance.now() - t0);
-    this.render(force);
-  }
-
-  /** Reads held keys. A movement key held through a restart drops straight in again. */
-  private command(): void {
-    const { input, controls: c } = this;
-    input.sample(c);
-    if (this.paused || this.base === 'showcase') { c.steer = c.tuck = c.brake = 0; c.jump = false; return; }
-    if (this.base === 'summit' && (c.steer || c.tuck || c.brake || c.jump)) { c.jump = false; this.startRun(); }
-  }
-
-  private advance(dt: number): void {
-    const { sim, controls: c } = this;
-    this.ambient += dt;
-    if (this.base === 'summit') { this.syncView(true); this.movePose(dt); this.ctx.time = this.ambient; return; }
-    this.acc += dt;
-    while (this.acc >= STEP) {
-      this.acc -= STEP;
-      if (this.base === 'arrival') pilotArrival(sim.s, this.world.layout.apron, c);
-      if (this.testT > 0) { c.steer = c.tuck = c.brake = 0; c.jump = false; }
-      this.prev.x = sim.s.pos.x; this.prev.y = sim.s.pos.y; this.prev.z = sim.s.pos.z; this.prev.heading = sim.s.heading;
-      const before = sim.s.crashCount, events = sim.step(c);
-      c.jump = false;
-      for (let i = 0; i < events.length; i++) this.on(events[i]);
-      if (this.testT > 0) {
-        this.testT -= STEP;
-        if (sim.s.crashCount > before) this.testT = 0;
-        else if (this.testT <= 0) { sim.crash(14); this.on({ type: 'crash', value: 14 }); }
+  /** Runs a real head-on strike on a private skier, so the live run is never touched. */
+  collisionTest(): CollisionTestResult {
+    const { course } = this.world;
+    const sim = new SkierSim(course);
+    sim.reset(130, 60 / 3.6);
+    const st = sim.state;
+    const ahead = (d: number): { x: number; z: number; radius: number } => ({
+      x: st.x + Math.sin(st.velYaw) * d, z: st.z - Math.cos(st.velYaw) * d, radius: 0.2,
+    });
+    const free: SimInput = { ...IDLE, brake: false };
+    sim.virtualTrunk = ahead(0.5);
+    let locked = 0;
+    let speedAfter = 0;
+    let reason: CollisionTestResult['failureReason'] = null;
+    for (let t = 0; t < 2.5; t += PHYS.step) {
+      sim.step(free);
+      if (st.failureCount > 0 && !reason) {
+        reason = st.failureReason;
+        sim.virtualTrunk = null;
       }
-      this.afterStep();
+      if (st.tumble > 0) locked += PHYS.step;
+      if (sim.events.some(e => e.type === 'recovered')) {
+        speedAfter = st.speed * 3.6;
+        sim.virtualTrunk = ahead(0.5);
+      } else if (st.tumble <= 0 && st.failureCount > 0 && st.immune < HIT.immunity - 0.4) sim.virtualTrunk = null;
+      sim.events.length = 0;
     }
-    this.ctx.time = this.ambient;
-    this.syncView(false);
-    this.movePose(dt);
-    this.spray(dt);
-    if (this.base === 'arrival') {
-      this.arrivalT += dt;
-      if (sim.s.speed < 3 || this.arrivalT > 5) this.rig.toArrival();
+    return {
+      hitRegistered: st.failureCount > 0,
+      failureReason: reason,
+      lockedSec: Math.round(locked * 1000) / 1000,
+      speedAfterKmh: Math.round(speedAfter * 10) / 10,
+      secondFailureDuringImmunity: st.failureCount > 1,
+    };
+  }
+
+  signature(): ReturnType<World['course']['signature']> {
+    return this.world.course.signature();
+  }
+
+  // Frame
+
+  private frame(now: number): void {
+    const dt = Math.min(Math.max(0, now - this.last) / 1000, PHYS.maxCatchUp);
+    this.renderer.adapt(now - this.last);
+    this.last = now;
+    const t0 = performance.now();
+    this.renderer.gl.info.reset();
+    const live = !this.paused && this.mode !== 'showcase';
+
+    if (live && this.mode !== 'opening') {
+      if (now - this.simTime > PHYS.maxCatchUp * 1000) this.simTime = now - PHYS.maxCatchUp * 1000;
+      while (this.simTime + STEP_MS <= now) {
+        this.simTime += STEP_MS;
+        this.syncPrev();
+        this.sim.step(this.input.advance(this.simTime));
+        this.drainEvents(false);
+      }
+    } else {
+      this.simTime = now;
+      this.input.advance(now);
+    }
+    this.updateMode();
+
+    if (live) {
+      this.time += dt;
+      this.auroraClock += dt * lerp(0.02, 0.05, this.shownFlow) * 2.2;
+      const alpha = this.mode === 'opening' ? 1 : Math.min(1, Math.max(0, (now - this.simTime) / STEP_MS));
+      this.follow(alpha, dt, this.mode !== 'opening');
+      const { field, spine } = this.world.course;
+      this.rig.update(this.sim.state, this.view.x, this.view.y, this.view.z, field, spine, this.renderer.aspect, dt);
+    }
+    this.refreshWorld(dt);
+    const st = this.sim.state;
+    const active = this.mode === 'riding' || this.mode === 'recovering' || this.mode === 'finished';
+    this.audio.update(st, this.flow.value, this.time, active, st.finished);
+    if (!this.paused) this.hud.update(st, dt);
+    this.perf.tick(performance.now() - t0);
+    this.draw();
+    this.perf.snapshot(this.renderer.gl.info);
+  }
+
+  private updateMode(): void {
+    const st = this.sim.state;
+    if (this.mode === 'riding' && st.tumble > 0) this.mode = 'recovering';
+    else if (this.mode === 'recovering' && st.tumble <= 0) this.mode = 'riding';
+    if (st.finished && (this.mode === 'riding' || this.mode === 'recovering')) {
+      this.mode = 'finished';
+      this.rig.setMode('finish', false);
+    }
+    if (this.mode === 'finished' && !this.resultShown && st.speed < 2) {
+      this.resultShown = true;
+      const run = { time: st.elapsed, lanterns: this.flow.lanterns, longestAir: st.longestAir, topSpeed: st.topSpeed };
+      this.hud.showResult(run, recordRun(this.seed, run));
+      this.hud.mode('finished');
     }
   }
 
-  /** Per-step bookkeeping that must not depend on frame rate. */
-  private afterStep(): void {
-    const { s } = this.sim, hf = this.world.hf;
-    this.simTime += STEP;
-    if (s.grounded && s.crashT <= 0 && s.speed > 0.8) {
-      const apart = 0.225 + 0.075 * Math.min(1, Math.abs(s.lean) / MAX_LEAN), rx = Math.cos(s.heading) * apart, rz = Math.sin(s.heading) * apart;
-      this.footL.set(s.pos.x - rx, 0, s.pos.z - rz); this.footR.set(s.pos.x + rx, 0, s.pos.z + rz);
-      this.tracks.lay(this.footL, this.footR, s.vel.x, s.vel.z, (0.35 + 0.65 * Math.min(1, Math.abs(s.lean) / MAX_LEAN)) * smooth(0.8, 2.6, s.speed), s.brake, clamp(s.lean / MAX_LEAN, -1, 1), hf);
-    } else if (s.crashT > 0 || s.airtime > 0.12) this.tracks.lift();          // hops too small to see keep the groove whole
-    if (this.base !== 'run') return;
-    this.world.ghost.record(s.elapsed, s.pos.x, s.pos.z, s.heading);
-    if (s.grounded && Math.abs(s.lean) >= 35 * DEG && s.speed > 6) this.carveHold += STEP;
-    else { if (this.carveHold > 3) this.ui.flash('Long carve'); this.carveHold = 0; }
-  }
-
-  private on(e: SimEvent): void {
-    const { sim } = this, s = sim.s;
-    this.audio.event(e);
-    if (e.type === 'land') {
-      this.pose.land(e.value); this.rig.impact(e.value);
-      this.powder.burst(this.eye.set(s.pos.x, s.pos.y, s.pos.z), s, Math.round(clamp(40 + e.value * 14, 40, 160)), 1.4 + e.value * 0.34, this.simTime);
-      if (sim.lastAir > 0.7 && this.base === 'run') this.ui.flash(`Air ${sim.lastAir.toFixed(1)} s`);
-    } else if (e.type === 'crash') {
-      this.rig.impact(9); this.carveHold = 0;
-      this.powder.burst(this.eye.set(s.pos.x, s.pos.y + 0.4, s.pos.z), s, 220, 5.2, this.simTime);
-    } else if (e.type === 'recover') {
-      this.tracks.lift(); this.prev.x = s.pos.x; this.prev.y = s.pos.y; this.prev.z = s.pos.z; this.prev.heading = s.heading;
-      this.syncView(true); this.snapPose(); this.rig.toChase(s);
-    } else if (e.type === 'finish') {
-      this.world.ghost.record(e.value, s.pos.x, s.pos.z, s.heading);
-      const best = this.world.ghost.finish(e.value);
-      this.base = 'arrival'; this.arrivalT = 0; this.ctx.arrival = true;
-      this.ui.arrive(e.value, this.world.ghost.best?.time ?? e.value, best);
+  private drainEvents(silent: boolean): void {
+    const { events, state: st } = this.sim;
+    if (events.length === 0) return;
+    for (const e of events) {
+      this.flow.on(e);
+      if (e.type === 'takeoff') this.fx.burst(st.x, st.y, st.z, 0.15, st.vx, st.vy, st.vz, e.popped ? 26 : 16);
+      else if (e.type === 'land') {
+        const k = Math.min(1, e.impact / 12);
+        this.fx.burst(st.x, st.y, st.z, k, st.vx, st.vy, st.vz, Math.round(24 + 90 * k));
+        this.pose.impact(e.impact);
+        this.rig.land(e.impact);
+      } else if (e.type === 'brush') this.fx.dump(st.x + e.side * 0.8, st.y, st.z);
+      else if (e.type === 'glance') this.fx.burst(st.x, st.y + 0.3, st.z, 0.3, st.vx, st.vy, st.vz, 40);
+      else if (e.type === 'tumble') this.fx.burst(st.x, st.y, st.z, 0.9, st.vx, st.vy, st.vz, 170);
+      if (!silent) {
+        this.audio.on(e);
+        this.hud.on(e, this.flow.lanterns);
+      }
     }
+    events.length = 0;
   }
 
-  private snapPose(): void { const { pose } = this; pose.snap(this.view, this.ctx); this.scarf.snap(pose.nape, pose.right, pose.aft, this.view.vel); }
-  private movePose(dt: number): void { const { pose } = this; pose.update(this.view, this.ctx, dt); this.scarf.update(pose.nape, pose.right, pose.aft, this.view.vel, dt); }
-
-  private spray(dt: number): void { this.powder.carve(this.view, this.pose.foot, this.pose.right, this.pose.fwd, this.pose.skid, this.simTime, dt); }
-
-  /** Copies simulation state into the drawn state, interpolating the last partial step. */
-  private syncView(exact: boolean): void {
-    const s = this.sim.s, v = this.view, a = exact ? 1 : this.acc / STEP, p = this.prev;
-    if (exact) { p.x = s.pos.x; p.y = s.pos.y; p.z = s.pos.z; p.heading = s.heading; }
-    v.pos.x = lerp(p.x, s.pos.x, a); v.pos.y = lerp(p.y, s.pos.y, a); v.pos.z = lerp(p.z, s.pos.z, a);
-    v.heading = p.heading + angleDiff(s.heading, p.heading) * a;
-    v.vel.x = s.vel.x; v.vel.y = s.vel.y; v.vel.z = s.vel.z; v.normal.x = s.normal.x; v.normal.y = s.normal.y; v.normal.z = s.normal.z;
-    v.speed = s.speed; v.lean = s.lean; v.tuck = s.tuck; v.brake = s.brake; v.grounded = s.grounded; v.airtime = s.airtime; v.lastImpact = s.lastImpact;
-    v.elapsed = s.elapsed; v.crashCount = s.crashCount; v.crashT = s.crashT; v.invulnT = s.invulnT;
+  /** Moves everything attached to the skier to the interpolated state. */
+  private follow(alpha: number, dt: number, moving: boolean): void {
+    const st = this.sim.state;
+    const v = this.view;
+    v.x = lerp(this.prev.x, st.x, alpha);
+    v.y = lerp(this.prev.y, st.y, alpha);
+    v.z = lerp(this.prev.z, st.z, alpha);
+    v.yaw = this.prev.yaw + wrapAngle(st.yaw - this.prev.yaw) * alpha;
+    if (this.mode === 'showcase' || !moving) {
+      v.x = st.x;
+      v.y = st.y;
+      v.z = st.z;
+      v.yaw = st.yaw;
+    }
+    const { field, spine } = this.world.course;
+    v.courseYaw = spine.yaw(-v.z);
+    v.time = this.time;
+    const rest = this.mode === 'opening' || (st.finished && st.speed < 1) ? 1 : 0;
+    v.finished += (rest * (this.mode === 'opening' ? 0.55 : 1) - v.finished) * damp(3, dt);
+    this.pose.update(st, v, field, this.skier.parts, dt);
+    if (moving) {
+      this.flow.update(st, dt);
+      this.tracks.update(st, this.pose.skis, field);
+      this.fx.ride(st, this.pose.skis, dt);
+    }
+    this.fx.advance(dt, this.globals.uWind.value);
   }
 
-  private clearRun(): void { this.acc = 0; this.simTime = 0; this.carveHold = 0; this.tracks.reset(); this.powder.reset(); }
-
-  /** Positions everything that follows the skier or the camera. */
-  private place(dt: number): void {
-    const { rig, view, world, audio } = this, cam = rig.cam;
-    if (dt > 0) rig.update(view, world.sim, world.layout, dt); else if (rig.mode === 'title') rig.update(view, world.sim, world.layout, 0);
-    shared.uTime.value = this.ambient; shared.uSim.value = this.simTime;
-    this.tracks.flush(); this.powder.flush();
-    world.terrain.update(cam);
-    const mirrored = this.mirror.weight(cam.position, shared.uVillage.value) > 0.001;
-    
-    this.planned = world.terrain.triangles + this.tracks.triangles + this.powder.triangles;
-    if (mirrored && !this.mirrored) this.fixed += MIRROR;                                          // until the pass has been measured
-    this.mirrored = mirrored;
-    world.props.update(cam, TRIANGLES - this.fixed - this.planned, mirrored); world.village.update(this.ambient);
-    this.spindrift.update(cam.position, this.ambient, world.hf);
-    if (!this.paused) audio.update(view, { active: this.base === 'run' || this.base === 'arrival', pierDistance: Math.hypot(view.pos.x - world.layout.apron.x, view.pos.z - world.layout.apron.z) }, dt);
-    this.ui.update(this.hudData());
+  private refreshWorld(dt: number): void {
+    const st = this.sim.state;
+    const g = this.globals;
+    this.shownFlow += (this.flow.value - this.shownFlow) * damp(0.9, dt);
+    g.uAuroraGain.value = 0.62 + 0.85 * this.shownFlow;
+    if (this.mode !== 'showcase') g.uTime.value = this.time;
+    g.uWind.value = 0.25 + 0.55 * Math.min(1, Math.max(0, st.y / 813)) * (0.75 + 0.25 * Math.sin(this.time * 0.4));
+    g.uHeadPos.value.set(this.pose.lamp.x, this.pose.lamp.y, this.pose.lamp.z, 0.9);
+    g.uHeadDir.value.copy(this.pose.lampDir);
+    this.skier.setPulse(st.immune > 0 && st.tumble <= 0 ? 0.5 + 0.5 * Math.sin(this.time * 9) : 0);
+    this.world.update(this.rig.camera, this.sim.lanternLit, this.view.x, this.view.z, this.freshView ? 1 : dt, this.freshView);
   }
 
-  private hudData() {
-    const s = this.view, g = this.world.ghost;
-    return { speedKmh: s.speed * 3.6, altitude: Math.max(0, s.pos.y), progress: clamp(-s.pos.z / FINISH_D, 0, 1), elapsed: s.elapsed, hasBest: g.best !== null, delta: this.base === 'run' ? g.delta(s.elapsed, s.pos.z) : null };
+  private draw(): void {
+    this.tracks.upload();
+    this.fx.upload();
+    const e = this.rig.camera.matrixWorld.elements;
+    const l = Math.hypot(e[8], e[10]) || 1;
+    const focus = { x: this.view.x, y: this.view.y, z: this.view.z, fx: -e[8] / l, fz: -e[10] / l };
+    this.renderer.render(this.rig.camera, this.world.aurora, this.auroraClock, focus, this.freshView);
+    this.freshView = false;
   }
 
-  private render(force = true): void {
-    const { gl, scene } = this;
-    if (!this.world) return;
-    gl.info.reset();
-    if (force || this.frameNo++ % (this.base === 'run' ? this.quality.aurora : 2) === 0) this.sky.renderAurora(gl);
-    this.skier.root.updateMatrixWorld(true);
-    this.shadow.render(gl, scene, this.pose.chest);
-    this.mirror.render(gl, scene, this.rig.cam, shared.uVillage.value, [this.water, this.tracks.mesh, this.powder.mesh, this.spindrift.mesh, ...this.world.props.close], this.world.terrain);
-    this.post.setSamples(this.base === 'run' ? this.quality.live : this.quality.still);
-    this.post.render(gl, scene, this.rig.cam, this.ambient);
-    this.perf.captureRender(gl.info);
-    // What everything but terrain, trails and props really cost; it may rise at once but only ebbs slowly.
-    this.fixed = Math.max(gl.info.render.triangles - this.planned - this.world.props.triangles, lerp(this.fixed, 0, 0.04));
-  }
+  // Inspection
 
-  /** Drops resolution a step when frames stay slow in play. Composed views always return to full size. */
-  private adaptResolution(raw: number): void {
-    if (this.base !== 'run' && this.dpr < 1) { this.dpr = 1; this.slowT = 0; this.resize(); this.render(); return; }
-    if (this.base === 'showcase' || raw > (this.quality.software ? 2 : 0.5)) return;
-    this.frameAvg = lerp(this.frameAvg, raw * 1000, 0.05);
-    this.slowT = this.frameAvg > 20 ? this.slowT + raw : 0;
-    const floor = this.base === 'run' ? this.quality.floor : 1;
-    if (this.slowT > 2 && this.dpr > floor) { this.dpr = Math.max(floor, this.dpr - 0.25); this.slowT = 0; this.resize(); }
+  getState(): DebugState {
+    const st = this.sim.state;
+    const n = (v: number, d = 3): number => {
+      const k = 10 ** d;
+      const r = Math.round(v * k) / k;
+      return Number.isFinite(r) ? r : 0;
+    };
+    const m = this.audio.metrics;
+    return {
+      mode: this.mode,
+      seed: this.seed,
+      elapsedSec: n(st.elapsed),
+      scoreOrProgress: n(st.progress, 5),
+      primaryMetric: n(st.speed * 3.6, 2),
+      position: { x: n(st.x), y: n(st.y), z: n(st.z) },
+      velocity: { x: n(st.vx), y: n(st.vy), z: n(st.vz) },
+      groundedOrActive: st.grounded,
+      failureCount: st.failureCount,
+      failureReason: st.failureReason,
+      inFailureOrRecovery: st.tumble > 0,
+      paused: this.paused,
+      finished: st.finished,
+      audio: {
+        initialized: this.audio.initialized,
+        muted: this.audio.muted,
+        running: this.audio.running,
+        reactiveMetrics: {
+          windGain: n(m.windGain), windCutoffHz: n(m.windCutoffHz, 0), glideGain: n(m.glideGain), carveGain: n(m.carveGain),
+          carveCutoffHz: n(m.carveCutoffHz, 0), fjordGain: n(m.fjordGain), padGain: n(m.padGain),
+        },
+      },
+      render: { ...this.perf.render },
+      tickMs: this.perf.summary(),
+      section: sectionAt(-st.z),
+      airTimeSec: n(st.grounded ? 0 : st.airTime),
+      longestAirSec: n(st.longestAir),
+      edge: n(st.edge),
+      flow: n(this.flow.value),
+      lanternsLit: this.flow.lanterns,
+      snowType: st.snowType,
+      lastContact: st.lastContact,
+    };
   }
 }

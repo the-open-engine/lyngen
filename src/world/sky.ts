@@ -1,35 +1,80 @@
-import { HalfFloatType, LinearFilter, Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, Vector2, WebGLRenderTarget, type WebGLRenderer } from 'three';
-import { rngFor } from '../core/rng';
-import type { ResourceScope } from '../core/scope';
-import { auroraFS, auroraVS } from '../shaders/aurora.glsl';
-import type { Materials } from '../shaders/materials';
-import { shared } from '../shaders/uniforms';
+import * as THREE from 'three';
+import { worldMaterial, type GlobalUniforms } from '../render/globals.ts';
+import { AURORA_FRAG, AURORA_VERT, SKY_FRAG, SKY_VERT } from '../shaders/sky.glsl.ts';
+import { WATER_FRAG, WATER_VERT } from '../shaders/water.glsl.ts';
 
-/** Sky dome plus the shared aurora panorama every other surface reflects. */
+export function fullscreenTriangle(): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+  return g;
+}
+
 export class Sky {
-  readonly dome: Mesh;
-  private rt: WebGLRenderTarget;
-  private scene = new Scene();
-  private cam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  private seed = { value: new Vector2() };
+  readonly mesh: THREE.Mesh;
+  private readonly invProj = { value: new THREE.Matrix4() };
+  private readonly invView = { value: new THREE.Matrix4() };
 
-  constructor(mat: Materials, scope: ResourceScope) {
-    this.dome = new Mesh(scope.add(new SphereGeometry(1, 48, 32)), mat.sky);
-    this.dome.frustumCulled = false; this.dome.renderOrder = -1;
-    this.rt = scope.add(new WebGLRenderTarget(1536, 448, { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: false }));
-    const quad = new Mesh(scope.add(new PlaneGeometry(2, 2)), scope.add(new ShaderMaterial({
-      vertexShader: auroraVS, fragmentShader: auroraFS, depthTest: false, depthWrite: false, uniforms: { uTime: shared.uTime, uNoise: shared.uNoise, uSeed: this.seed },
-    })));
-    quad.frustumCulled = false;
-    this.scene.add(quad);
-    shared.uAur.value = this.rt.texture;
+  constructor(globals: GlobalUniforms) {
+    const mat = worldMaterial(globals, SKY_VERT, SKY_FRAG, { uInvProj: this.invProj, uInvView: this.invView }, { depthWrite: false });
+    this.mesh = new THREE.Mesh(fullscreenTriangle(), mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 8;
   }
 
-  setSeed(seed: string): void { const r = rngFor(seed, 'sky'); this.seed.value.set(r() * 2 - 1, r() * 20); }
+  update(camera: THREE.PerspectiveCamera): void {
+    this.invProj.value.copy(camera.projectionMatrixInverse);
+    this.invView.value.copy(camera.matrixWorld);
+  }
+}
 
-  renderAurora(gl: WebGLRenderer): void {
-    gl.setRenderTarget(this.rt);
-    gl.render(this.scene, this.cam);
-    gl.setRenderTarget(null);
+/** One 512×256 HDR panorama of the curtains, read by sky, water and snow alike. */
+export class Aurora {
+  readonly target: THREE.WebGLRenderTarget;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.Camera();
+  private readonly clock = { value: 0 };
+  private readonly phase = { value: new THREE.Vector4() };
+
+  constructor(globals: GlobalUniforms) {
+    this.target = new THREE.WebGLRenderTarget(512, 256, {
+      type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping,
+    });
+    const mat = new THREE.ShaderMaterial({ vertexShader: AURORA_VERT, fragmentShader: AURORA_FRAG, depthTest: false, depthWrite: false });
+    mat.uniforms = { uNoise: globals.uNoise, uClock: this.clock, uPhase: this.phase };
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2, 512, 1), mat);
+    m.frustumCulled = false;
+    this.scene.add(m);
+    globals.uAurora.value = this.target.texture;
+  }
+
+  setPhase(p: number): void {
+    this.phase.value.x = p;
+  }
+
+  render(renderer: THREE.WebGLRenderer, clock: number): void {
+    this.clock.value = clock;
+    renderer.setRenderTarget(this.target);
+    renderer.render(this.scene, this.camera);
+  }
+}
+
+export class Water {
+  readonly mesh: THREE.Mesh;
+  private readonly skyline: { value: THREE.Texture | null } = { value: null };
+
+  constructor(globals: GlobalUniforms, streaks: THREE.Vector4[]) {
+    const g = new THREE.PlaneGeometry(26000, 26000);
+    g.rotateX(-Math.PI / 2);
+    const mat = worldMaterial(globals, WATER_VERT, WATER_FRAG, { uSkyline: this.skyline, uWindows: { value: streaks } });
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.position.set(0, 0, -5000);
+    this.mesh.updateMatrixWorld();
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 6;
+  }
+
+  setSkyline(tex: THREE.Texture): void {
+    this.skyline.value = tex;
   }
 }

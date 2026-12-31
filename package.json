@@ -1,5 +1,5 @@
 {
-  "name": "lyngen-descent",
+  "name": "aaa-browser-game",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
   "devDependencies": {
     "@types/three": "^0.175.0",
     "playwright-core": "^1.52.0",
-    "typescript": "^5.9.3",
-    "vite": "^6.4.6"
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
   }
 }

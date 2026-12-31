@@ -1,10 +1,11 @@
-import { installDebugApi } from './core/debugApi';
-import { DEFAULT_SEED, Game } from './core/game';
+import { installDebug } from './core/debug.ts';
+import { Game } from './core/Game.ts';
 
 const host = document.getElementById('app');
 if (host) {
-  const game = new Game(host, new URLSearchParams(location.search).get('seed') ?? DEFAULT_SEED);
-  installDebugApi(game);
-  // Hot reload replaces the whole game; release the old one first.
-  import.meta.hot?.dispose(() => game.dispose());
+  const game = new Game(host);
+  installDebug(game);
+  game.run();
+  if (import.meta.env.DEV) (window as unknown as { __game?: Game }).__game = game;
+  import.meta.hot?.dispose(() => game.stop());
 }

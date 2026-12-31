@@ -1,67 +1,107 @@
-import type { Controls } from '../physics/types';
+import type { SimInput } from './types.ts';
 
-export type Command = 'restart' | 'pause' | 'mute';
+type Action = 'start' | 'pause' | 'mute' | 'restart' | 'newSeed';
+type Verb = 'left' | 'right' | 'tuck' | 'brake' | 'pop';
 
-const MOVE = new Set(['KeyA', 'KeyD', 'KeyW', 'KeyS', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
-const COMMANDS: Record<string, Command> = { KeyR: 'restart', KeyP: 'pause', Escape: 'pause', KeyM: 'mute' };
-const inField = (t: EventTarget | null) => t instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
-const onButton = (t: EventTarget | null) => t instanceof HTMLElement && t.closest('button') !== null;
+const VERBS: Record<string, Verb> = {
+  KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
+  KeyW: 'tuck', ArrowUp: 'tuck', KeyS: 'brake', ArrowDown: 'brake', Space: 'pop',
+};
 
 /**
- * Keyboard state. Commands act at once. Steering and jump presses are latched on keydown and consumed by
- * the frame loop, so a key that goes down and up inside one slow frame still counts.
+ * Keys are queued with their event time and replayed against simulation time, so a tap lasts exactly as
+ * long as the finger did even when frames are slow.
  */
 export class Input {
-  private held = new Set<string>();
-  private tapped = new Set<string>();
-  private jump = false;
-  private off: (() => void)[] = [];
-  onGesture: () => void = () => {};
-  onCommand: (c: Command) => void = () => {};
-  /** Any key that can drop in. Returns true when it started the run, which uses up the press. */
-  onPlayKey: () => boolean = () => false;
-  onFocusChange: (blurred: boolean) => void = () => {};
-  onHidden: (hidden: boolean) => void = () => {};
+  onAction: (action: Action) => boolean = () => false;
+  onUnlock: () => void = () => {};
+  readonly sim: SimInput = { steer: 0, tuck: false, brake: false, popHeld: false, popPressed: false };
+  private readonly queue: { t: number; code: string; down: boolean }[] = [];
+  private readonly held = new Set<string>();
+  private lastSteer: 'left' | 'right' | null = null;
+  private readonly off = new AbortController();
 
-  constructor() {
-    const on = (target: EventTarget, type: string, fn: (e: never) => void) => {
-      target.addEventListener(type, fn as EventListener);
-      this.off.push(() => target.removeEventListener(type, fn as EventListener));
-    };
-    on(window, 'keydown', (e: KeyboardEvent) => this.down(e));
-    on(window, 'keyup', (e: KeyboardEvent) => this.held.delete(e.code));
-    on(window, 'pointerdown', () => this.onGesture());
-    on(window, 'blur', () => { this.clear(); this.onFocusChange(true); });
-    on(window, 'focus', () => this.onFocusChange(false));
-    on(document, 'visibilitychange', () => { if (document.hidden) this.clear(); this.onHidden(document.hidden); });
+  constructor(surface: HTMLElement) {
+    const opt = { signal: this.off.signal };
+    window.addEventListener('keydown', e => this.key(e, true), opt);
+    window.addEventListener('keyup', e => this.key(e, false), opt);
+    window.addEventListener('blur', () => this.clear(), opt);
+    document.addEventListener('visibilitychange', () => this.clear(), opt);
+    surface.addEventListener('pointerdown', () => {
+      this.onUnlock();
+      this.onAction('start');
+    }, opt);
   }
 
-  private down(e: KeyboardEvent): void {
-    this.onGesture();
+  private key(e: KeyboardEvent, down: boolean): void {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (inField(e.target)) { if (e.code === 'Escape') this.onCommand('pause'); return; }
-    // Enter and Space keep their native meaning on a focused button.
-    if (onButton(e.target) && (e.code === 'Enter' || e.code === 'Space')) return;
-    if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
-    if (e.repeat) return;
-    if (MOVE.has(e.code)) { this.onPlayKey(); this.held.add(e.code); this.tapped.add(e.code); }
-    else if (e.code === 'Space') { if (!this.onPlayKey()) this.jump = true; }
-    else if (e.code === 'Enter') this.onPlayKey();
-    else if (COMMANDS[e.code]) this.onCommand(COMMANDS[e.code]);
+    const verb = VERBS[e.code];
+    const onButton = e.target instanceof HTMLButtonElement;
+    if (onButton && (e.code === 'Space' || e.code === 'Enter')) return;
+    if (verb) e.preventDefault();
+    if (down && e.repeat) return;
+    if (down) {
+      this.onUnlock();
+      if (e.code === 'KeyP' || e.code === 'Escape') return void this.onAction('pause');
+      if (e.code === 'KeyM') return void this.onAction('mute');
+      if (e.code === 'KeyR') return void this.onAction('restart');
+      if (e.code === 'KeyN') return void this.onAction('newSeed');
+      if (e.code === 'Enter' || verb) {
+        const started = this.onAction('start');
+        // The press that starts a run must not also jump.
+        if (started && verb === 'pop') return;
+      }
+    }
+    if (verb) this.queue.push({ t: e.timeStamp, code: e.code, down });
   }
 
-  sample(out: Controls): void {
-    const on = (a: string, b: string) => this.held.has(a) || this.held.has(b) || this.tapped.has(a) || this.tapped.has(b);
-    out.steer = (on('KeyD', 'ArrowRight') ? 1 : 0) - (on('KeyA', 'ArrowLeft') ? 1 : 0);
-    out.tuck = on('KeyW', 'ArrowUp') ? 1 : 0;
-    out.brake = on('KeyS', 'ArrowDown') ? 1 : 0;
-    out.jump = this.jump;
-    this.jump = false;
-    this.tapped.clear();
+  clear(): void {
+    this.queue.length = 0;
+    this.held.clear();
+    this.sim.popPressed = false;
+    this.refresh();
   }
 
-  clear(): void { this.held.clear(); this.tapped.clear(); this.jump = false; }
-  /** Drops latched presses but keeps keys that are physically down. */
-  dropLatches(): void { this.tapped.clear(); this.jump = false; }
-  dispose(): void { for (const f of this.off.splice(0)) f(); }
+  /** Applies every key change up to `time` (ms, performance clock). */
+  advance(time: number): SimInput {
+    this.sim.popPressed = false;
+    while (this.queue.length && this.queue[0].t <= time) {
+      const ev = this.queue.shift()!;
+      const verb = VERBS[ev.code];
+      if (ev.down) {
+        this.held.add(ev.code);
+        if (verb === 'left' || verb === 'right') this.lastSteer = verb;
+        if (verb === 'pop') this.sim.popPressed = true;
+      } else this.held.delete(ev.code);
+      this.refresh();
+      // One press per step, so a tap shorter than a step is still seen as held once.
+      if (ev.down) break;
+    }
+    return this.sim;
+  }
+
+  private refresh(): void {
+    let left = false;
+    let right = false;
+    let tuck = false;
+    let brake = false;
+    let pop = false;
+    for (const code of this.held) {
+      const v = VERBS[code];
+      if (v === 'left') left = true;
+      else if (v === 'right') right = true;
+      else if (v === 'tuck') tuck = true;
+      else if (v === 'brake') brake = true;
+      else pop = true;
+    }
+    // Rolling from one key to the other obeys the newest, so reversals have no dead zone.
+    this.sim.steer = left && right ? (this.lastSteer === 'left' ? -1 : 1) : left ? -1 : right ? 1 : 0;
+    this.sim.tuck = tuck;
+    this.sim.brake = brake;
+    this.sim.popHeld = pop;
+  }
+
+  dispose(): void {
+    this.off.abort();
+  }
 }

@@ -1,44 +1,89 @@
-import type { Obstacle, ObstacleField } from '../world/obstacles';
-import type { Vec3 } from './types';
+import { HIT } from '../core/config.ts';
+import type { ObstacleGrid } from '../world/scatter.ts';
 
-export const SKIER_RADIUS = 0.38;
-/** Above this closing speed a contact is a crash; below it the skier slides around. */
-const CRASH_SPEED = 6;
-/** Clearing an obstacle in the air: how far above the snow the skier passes over it. */
-const CLEAR_HEIGHT: Record<Obstacle['kind'], number> = { spruce: 9, birch: 5, boulder: 0.9, building: 7 };
+export interface Contact {
+  kind: 'none' | 'brush' | 'glance' | 'direct';
+  index: number;
+  /** Contact normal, obstacle to skier, ground plane. */
+  nx: number;
+  nz: number;
+  closing: number;
+  /** Penetration along the normal, metres. */
+  depth: number;
+  rock: boolean;
+}
 
-/**
- * Swept circle against nearby cylinders. Mutates `next` and `vel` to resolve contact.
- * Returns the closing speed when the hit is hard enough to be a crash, otherwise 0.
- */
-export function collide(field: ObstacleField, from: Vec3, next: Vec3, vel: Vec3, heightAboveSnow: number, canCrash: boolean): number {
-  let crash = 0;
-  const reach = Math.hypot(next.x - from.x, next.z - from.z) + 1;
-  field.near(next.x, next.z, reach, o => {
-    if (heightAboveSnow > CLEAR_HEIGHT[o.kind] * (o.kind === 'boulder' ? o.r : 1)) return;
-    const R = o.r + SKIER_RADIUS;
-    const dx = next.x - from.x, dz = next.z - from.z, fx = from.x - o.x, fz = from.z - o.z;
-    // Closest approach along the segment, so thin trunks are never skipped at speed.
-    const L2 = dx * dx + dz * dz;
-    const t = L2 > 1e-9 ? Math.max(0, Math.min(1, -(fx * dx + fz * dz) / L2)) : 0;
-    const cx = fx + dx * t, cz = fz + dz * t;
-    if (cx * cx + cz * cz >= R * R) return;
-    // Contact normal at first touch: walk back to the circle when we started outside it.
-    let nx = fx, nz = fz;
-    const c = fx * fx + fz * fz - R * R;
-    if (c > 0 && L2 > 1e-9) {
-      const b = fx * dx + fz * dz, disc = Math.max(0, b * b - L2 * c), t0 = (-b - Math.sqrt(disc)) / L2;
-      nx = fx + dx * t0; nz = fz + dz * t0;
+export const contactRadius = (radius: number): number => radius * HIT.trunkScale + HIT.skier;
+
+/** Bible 2.3: a crash needs both real closing speed and a square angle. Everything else deflects. */
+export function classifyHit(vx: number, vz: number, nx: number, nz: number): { closing: number; direct: boolean } {
+  const speed = Math.hypot(vx, vz);
+  const closing = -(vx * nx + vz * nz);
+  const angle = speed > 0.01 ? Math.asin(Math.min(1, Math.max(0, closing / speed))) : 0;
+  return { closing, direct: closing >= HIT.directSpeed && angle >= HIT.directAngle };
+}
+
+const near = new Int32Array(96);
+
+/** Sweeps the segment travelled this step against nearby trunks and rocks. */
+export function sweep(
+  grid: ObstacleGrid, x0: number, z0: number, x1: number, z1: number, y: number,
+  vx: number, vz: number, out: Contact,
+): Contact {
+  out.kind = 'none';
+  out.index = -1;
+  const n = grid.query(x1, z1, near);
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const len2 = dx * dx + dz * dz;
+  let bestT = 2;
+  for (let k = 0; k < n; k++) {
+    const i = near[k];
+    if (y > grid.top[i] - 0.15) continue;
+    const ox = grid.x[i];
+    const oz = grid.z[i];
+    let t = len2 > 0 ? ((ox - x0) * dx + (oz - z0) * dz) / len2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const r = contactRadius(grid.radius[i]);
+    const px = x0 + dx * t - ox;
+    const pz = z0 + dz * t - oz;
+    const dist2 = px * px + pz * pz;
+    if (dist2 < r * r && t < bestT) {
+      // Back up to the moment of touch so the normal describes the real strike angle.
+      const sx = x0 - ox;
+      const sz = z0 - oz;
+      const b = sx * dx + sz * dz;
+      const c = sx * sx + sz * sz - r * r;
+      const disc = b * b - len2 * c;
+      const th = len2 > 0 && disc > 0 && c > 0 ? Math.max(0, (-b - Math.sqrt(disc)) / len2) : 0;
+      let nx = x0 + dx * th - ox;
+      let nz = z0 + dz * th - oz;
+      const l = Math.hypot(nx, nz) || 1;
+      nx /= l;
+      nz /= l;
+      const c2 = classifyHit(vx, vz, nx, nz);
+      bestT = t;
+      out.kind = c2.direct ? 'direct' : 'glance';
+      out.index = i;
+      out.nx = nx;
+      out.nz = nz;
+      out.closing = c2.closing;
+      out.depth = Math.max(0, r - Math.hypot(x1 - ox, z1 - oz));
+      out.rock = grid.kind[i] === 1;
+    } else if (out.kind === 'none' && len2 > 0) {
+      // Closest approach happens inside this step: a clean near miss.
+      const reach = r + HIT.brushRadius;
+      const raw = ((ox - x0) * dx + (oz - z0) * dz) / len2;
+      if (dist2 < reach * reach && raw > 0 && raw <= 1) {
+        out.kind = 'brush';
+        out.index = i;
+        out.rock = grid.kind[i] === 1;
+        out.nx = px;
+        out.nz = pz;
+        out.depth = 0;
+        out.closing = 0;
+      }
     }
-    let l = Math.hypot(nx, nz);
-    if (l < 1e-6) { nx = 0; nz = 1; l = 1; }
-    nx /= l; nz /= l;
-    const closing = -(vel.x * nx + vel.z * nz);
-    next.x = o.x + nx * (R + 0.01);
-    next.z = o.z + nz * (R + 0.01);
-    if (closing <= 0) return;
-    if (canCrash && closing > CRASH_SPEED) crash = Math.max(crash, closing);
-    vel.x += nx * closing; vel.z += nz * closing;
-  });
-  return crash;
+  }
+  return out;
 }

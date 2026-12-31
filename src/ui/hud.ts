@@ -1,72 +1,166 @@
-import { el, fmtTime, Live } from './dom';
-import { Figures, line, pathOf } from './glyphs';
+import { COURSE } from '../core/config.ts';
+import type { Bests, RunResult } from '../player/Flow.ts';
+import type { SimEvent } from '../core/types.ts';
+import type { SkierState } from '../physics/SkierSim.ts';
+import type { Lantern } from '../world/scatter.ts';
+import { CSS } from './styles.ts';
+import { FINISH, KEYS, PAUSE, WORDMARK } from './screens.ts';
 
-export interface HudData { speedKmh: number; altitude: number; progress: number; elapsed: number; delta: number | null; hasBest: boolean }
+export interface HudActions {
+  resume(): void;
+  restart(): void;
+  newMountain(): void;
+}
 
-const PW = 132, PH = 34;
+function el(parent: HTMLElement, cls: string, html = '', tag = 'div'): HTMLElement {
+  const e = document.createElement(tag);
+  e.className = cls;
+  e.innerHTML = html;
+  parent.appendChild(e);
+  return e;
+}
 
-/** Edge-aligned readouts. Nothing here takes pointer events except the seed button. */
+export const clockText = (sec: number): string => {
+  const m = Math.floor(sec / 60);
+  return `${m}:${(sec - m * 60).toFixed(1).padStart(4, '0')}`;
+};
+
+/** A few words over the mountain. DOM only changes when a displayed value changes. */
 export class Hud {
-  private root = el('div', 'hud');
-  private speed = new Figures('big'); private alt = new Figures('mid'); private time = new Figures('small'); private delta = new Figures('tiny');
-  private slope = line([], PW, PH, 'hud-slope'); private done = line([], PW, PH, 'hud-slope done'); private dot = el('i', 'hud-dot'); private tick = el('i', 'hud-tick');
-  private seed; private style = el('div', 'hud-style');
-  private profile: [number, number][] = [];
-  private styleTimer = 0; private drawn = -1;
+  private readonly root: HTMLElement;
+  private readonly title: HTMLElement;
+  private readonly begin: HTMLElement;
+  private readonly keys: HTMLElement;
+  private readonly speed: HTMLElement;
+  private readonly speedNum: HTMLElement;
+  private readonly alt: HTMLElement;
+  private readonly dot: HTMLElement;
+  private readonly altText: HTMLElement;
+  private readonly moment: HTMLElement;
+  private readonly pause: HTMLElement;
+  private readonly finish: HTMLElement;
+  private ticks: HTMLElement[] = [];
+  private lastSpeed = -1;
+  private lastAlt = -1;
+  private momentLeft = 0;
+  private top = 813;
 
-  constructor(parent: HTMLElement, onSeed: () => void) {
-    const seed = el('button', 'hud-seed');
-    this.style.setAttribute('role', 'status');
-    seed.type = 'button'; seed.setAttribute('aria-label', 'Choose a peak'); seed.addEventListener('click', () => { seed.blur(); onSeed(); });
-    this.seed = new Live(seed);
-    this.root.append(
-      el('div', 'hud-speed live', '', this.speed.node, el('span', '', 'km/h')),
-      el('div', 'hud-alt live', '', el('div', 'hud-line', '', this.slope, this.done, el('i', 'hud-home'), this.tick, this.dot), el('div', '', '', this.alt.node, el('span', '', 'm to fjord'))),
-      el('div', 'hud-time live', '', this.delta.node, this.time.node), seed, this.style);
-    parent.append(this.root);
+  constructor(host: HTMLElement, actions: HudActions) {
+    const style = document.createElement('style');
+    style.textContent = CSS;
+    document.head.appendChild(style);
+    this.root = el(host, 'ui');
+    this.title = el(this.root, 'title', `<h1 style="margin:0">${WORDMARK}</h1><p>Summit to fjord</p>`);
+    this.begin = el(this.root, 'begin', 'Press Enter or click to drop in');
+    this.keys = el(this.root, 'keys', KEYS);
+    this.speed = el(this.root, 'speed off', '<b>0</b>km/h');
+    this.speedNum = this.speed.firstElementChild as HTMLElement;
+    this.alt = el(this.root, 'alt off');
+    this.dot = el(this.alt, '', '', 'em');
+    this.altText = el(this.alt, '', '', 'span');
+    this.moment = el(this.root, 'moment off');
+    this.moment.setAttribute('role', 'status');
+    this.pause = el(this.root, 'screen off', PAUSE);
+    this.finish = el(this.root, 'screen finish off', FINISH);
+    const wire = (node: HTMLElement, name: string, fn: () => void): void => {
+      node.querySelector<HTMLButtonElement>(`[data-do="${name}"]`)?.addEventListener('click', ev => {
+        (ev.currentTarget as HTMLElement).blur();
+        fn();
+      });
+    };
+    wire(this.pause, 'resume', actions.resume);
+    wire(this.pause, 'restart', actions.restart);
+    wire(this.pause, 'new', actions.newMountain);
+    wire(this.finish, 'restart', actions.restart);
+    wire(this.finish, 'new', actions.newMountain);
   }
 
-  setSeed(s: string): void { this.seed.set(s); }
-  setLive(on: boolean): void { this.root.classList.toggle('on', on); }
-
-  /** The hill in profile: distance across, elevation up. */
-  setProfile(p: [number, number][]): void {
-    this.profile = p.map(([x, y]) => [x * PW, PH - 2 - Math.min(1, Math.max(0, y)) * (PH - 4)]); this.drawn = -1;
-    this.slope.firstElementChild?.setAttribute('d', pathOf(this.profile));
+  setCourse(lanterns: readonly Lantern[], seed: string, topY: number): void {
+    this.top = topY;
+    for (const t of this.ticks) t.remove();
+    this.ticks = lanterns.map(l => {
+      const t = el(this.alt, '', '', 'i');
+      t.style.top = `${((1 - l.y / topY) * 100).toFixed(1)}%`;
+      return t;
+    });
+    const name = this.pause.querySelector('[data-seed]');
+    if (name) name.textContent = seed;
   }
 
-  private at(f: number): [number, number] {
-    const p = this.profile, n = p.length - 1;
-    if (n < 1) return [0, 0];
-    const u = Math.max(0, Math.min(1, f)) * n, i = Math.min(n - 1, u | 0), t = u - i;
-    return [p[i][0] + (p[i + 1][0] - p[i][0]) * t, p[i][1] + (p[i + 1][1] - p[i][1]) * t];
+  mode(kind: 'opening' | 'riding' | 'finished' | 'hidden'): void {
+    const show = (e: HTMLElement, on: boolean): void => void e.classList.toggle('off', !on);
+    show(this.title, kind === 'opening');
+    show(this.begin, kind === 'opening');
+    show(this.keys, kind === 'opening');
+    show(this.speed, kind === 'riding');
+    show(this.alt, kind === 'riding');
+    show(this.finish, kind === 'finished');
+    if (kind !== 'riding') this.hideMoment();
   }
 
-  update(d: HudData): void {
-    this.speed.set(String(Math.round(d.speedKmh)));
-    this.alt.set(String(Math.round(d.altitude)));
-    this.time.set(fmtTime(d.elapsed));
-    const step = Math.round(d.progress * 264);
-    if (step !== this.drawn) {
-      this.drawn = step;
-      const [x, y] = this.at(d.progress), n = this.profile.length - 1;
-      this.dot.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
-      this.done.firstElementChild?.setAttribute('d', pathOf([...this.profile.slice(0, Math.floor(d.progress * n) + 1), [x, y]]));
+  setPaused(on: boolean): void {
+    this.pause.classList.toggle('off', !on);
+    this.speed.style.opacity = on ? '0' : '';
+    this.alt.style.opacity = on ? '0' : '';
+    if (on) this.hideMoment();
+  }
+
+  resetRun(): void {
+    for (const t of this.ticks) t.className = '';
+    this.hideMoment();
+  }
+
+  private hideMoment(): void {
+    this.momentLeft = 0;
+    this.moment.classList.add('off');
+  }
+
+  private say(text: string): void {
+    this.moment.textContent = text;
+    this.moment.classList.remove('off');
+    this.momentLeft = 1.2;
+  }
+
+  on(e: SimEvent, lit: number): void {
+    if (e.type === 'lantern') {
+      if (this.ticks[e.index]) this.ticks[e.index].className = 'lit';
+      this.say(`Lantern ${lit} of ${COURSE.lanterns}`);
+    } else if (e.type === 'land') {
+      if (e.spun) this.say('Clean 360');
+      else if (e.airTime >= 0.95) this.say(`${e.airTime.toFixed(1)} s air`);
     }
-    // The small tick shows where the best run was at this moment.
-    const ghost = d.hasBest && d.delta !== null;
-    this.tick.style.display = ghost ? '' : 'none';
-    if (ghost && d.delta !== null) { const [x, y] = this.at(d.progress + d.delta / 75); this.tick.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`; }
-    this.delta.set(d.delta === null ? '' : `${d.delta < 0 ? '−' : '+'}${Math.abs(d.delta).toFixed(1)}`);
-    this.delta.node.classList.toggle('ahead', d.delta !== null && d.delta < 0);
   }
 
-  flash(text: string): void {
-    this.style.textContent = text;
-    this.style.classList.add('on');
-    window.clearTimeout(this.styleTimer);
-    this.styleTimer = window.setTimeout(() => this.style.classList.remove('on'), 1400);
+  update(st: SkierState, dt: number): void {
+    const v = Math.round(st.speed * 3.6);
+    if (v !== this.lastSpeed) {
+      this.lastSpeed = v;
+      this.speedNum.textContent = String(v);
+    }
+    const a = Math.max(0, Math.round(st.y));
+    if (a !== this.lastAlt) {
+      this.lastAlt = a;
+      const pct = `${(Math.min(1, Math.max(0, 1 - a / this.top)) * 100).toFixed(1)}%`;
+      this.dot.style.top = pct;
+      this.altText.style.top = pct;
+      this.altText.textContent = `${a} m`;
+    }
+    if (this.momentLeft > 0) {
+      this.momentLeft -= dt;
+      if (this.momentLeft <= 0) this.moment.classList.add('off');
+    }
   }
 
-  clearFlash(): void { window.clearTimeout(this.styleTimer); this.style.classList.remove('on'); }
+  showResult(run: RunResult, best: Bests): void {
+    const set = (name: keyof RunResult, text: string): void => {
+      const d = this.finish.querySelector<HTMLElement>(`[data-r="${name}"]`);
+      if (!d) return;
+      d.textContent = text;
+      d.className = best[name] ? 'best' : '';
+    };
+    set('time', clockText(run.time));
+    set('lanterns', `${run.lanterns} of ${COURSE.lanterns}`);
+    set('longestAir', `${run.longestAir.toFixed(1)} s`);
+    set('topSpeed', `${Math.round(run.topSpeed * 3.6)} km/h`);
+  }
 }
