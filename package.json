@@ -7,10 +7,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "test:sim": "node --test tests/sim.test.ts",
     "capture:core": "node tools/capture.mjs --phase core",
     "capture:aaa": "node tools/capture.mjs --phase aaa",
-    "capture:final": "node tools/capture.mjs --phase final",
-    "playtest": "node tools/simulate.mjs"
+    "capture:final": "node tools/capture.mjs --phase final"
   },
   "dependencies": {
     "three": "^0.175.0"

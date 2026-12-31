@@ -1,0 +1,153 @@
+{
+  "startKey": "Enter",
+  "pauseKey": "KeyP",
+  "muteKey": "KeyM",
+  "restartKey": "KeyR",
+  "seeds": [
+    "lyngen-blue-hour",
+    "storfjorden-aurora",
+    "jiehkkevarri-moon"
+  ],
+  "controlProbes": [
+    {
+      "name": "tuck_accelerate",
+      "holdKey": "KeyW",
+      "durationMs": 2200,
+      "screenshot": true,
+      "expectedEffect": "Skier folds into a tuck; primaryMetric rises clearly; wind level rises; FOV widens."
+    },
+    {
+      "name": "carve_left",
+      "holdKey": "KeyA",
+      "durationMs": 1000,
+      "screenshot": true,
+      "expectedEffect": "edge goes toward -1; velocity.x decreases; body leans left; snow fan leaves the loaded edge; no sudden speed loss."
+    },
+    {
+      "name": "carve_right",
+      "holdKey": "KeyD",
+      "durationMs": 1200,
+      "screenshot": true,
+      "expectedEffect": "Edge reverses quickly toward +1; velocity.x increases; linkedCarves may increment with a rebound surge."
+    },
+    {
+      "name": "tap_pop",
+      "pressKey": "Space",
+      "waitMs": 250,
+      "screenshot": true,
+      "expectedEffect": "Instant tap registers: counts.pops increments and groundedOrActive turns false for about 0.65 s."
+    },
+    {
+      "name": "hockey_brake",
+      "holdKey": "KeyS",
+      "durationMs": 1300,
+      "screenshot": true,
+      "expectedEffect": "Skis pivot across travel; primaryMetric drops sharply; large spray; control is kept."
+    },
+    {
+      "name": "loaded_pop",
+      "holdKey": "Space",
+      "durationMs": 600,
+      "screenshot": true,
+      "expectedEffect": "While held, preload reaches 1 and the skier compresses; release launches a bigger pop than the tap."
+    }
+  ],
+  "playtestScenarios": [
+    {
+      "name": "sustained_flow",
+      "description": "About 16 s of continuous descent from the summit: tuck for speed, link carves of varied length, pop once, and carry momentum into the Upper Bowl. Expect rising speed, no crashes and no dead time.",
+      "steps": [
+        { "holdKey": "KeyW", "durationMs": 2500 },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 700 },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 1200, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 1200 },
+        { "holdKey": "KeyA", "durationMs": 1100, "screenshot": true },
+        { "holdKey": "KeyD", "durationMs": 600 },
+        { "holdKey": "KeyW", "durationMs": 1800 },
+        { "holdKeys": ["KeyW", "Space"], "durationMs": 500 },
+        { "waitMs": 1300, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 900 },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 1300, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 700 },
+        { "holdKey": "KeyW", "durationMs": 2000, "screenshot": true }
+      ]
+    },
+    {
+      "name": "core_verb_mastery",
+      "description": "Four bold airs with human timing: loaded pop with grab, loaded pop with held spin, tap pop, and loaded pop into a committed backflip, joined by linked carves. Expect clear hang time, graded landings and surges.",
+      "steps": [
+        { "holdKey": "KeyW", "durationMs": 3200 },
+        { "holdKeys": ["KeyW", "Space"], "durationMs": 550 },
+        { "holdKey": "KeyW", "durationMs": 500, "screenshot": true },
+        { "waitMs": 900 },
+        { "holdKey": "KeyD", "durationMs": 750 },
+        { "holdKey": "KeyA", "durationMs": 1100, "screenshot": true },
+        { "holdKey": "KeyD", "durationMs": 500 },
+        { "holdKeys": ["KeyW", "Space"], "durationMs": 550 },
+        { "holdKey": "KeyD", "durationMs": 550, "screenshot": true },
+        { "waitMs": 1000 },
+        { "holdKey": "KeyA", "durationMs": 700 },
+        { "holdKey": "KeyW", "durationMs": 1200 },
+        { "pressKey": "Space", "waitMs": 900 },
+        { "holdKey": "KeyW", "durationMs": 1600 },
+        { "holdKeys": ["KeyW", "Space"], "durationMs": 550 },
+        { "pressKey": "KeyS", "waitMs": 450, "screenshot": true },
+        { "waitMs": 1100 },
+        { "holdKey": "KeyD", "durationMs": 900 },
+        { "holdKey": "KeyW", "durationMs": 1200, "screenshot": true }
+      ]
+    },
+    {
+      "name": "risk_reward_and_recovery",
+      "description": "Drop into the rocky Upper Bowl (practice key 2) at 65 km/h, commit toward rocks and side walls, reverse edges fast, slash-brake, then rebuild momentum. Contacts should mostly glance; any crash must be readable and return control in under 0.75 s.",
+      "steps": [
+        { "pressKey": "Digit2", "waitMs": 400 },
+        { "holdKey": "KeyW", "durationMs": 1500 },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 900, "screenshot": true },
+        { "holdKey": "KeyW", "durationMs": 900 },
+        { "holdKey": "KeyA", "durationMs": 650 },
+        { "holdKey": "KeyD", "durationMs": 450 },
+        { "holdKey": "KeyA", "durationMs": 900, "screenshot": true },
+        { "holdKeys": ["KeyS", "KeyD"], "durationMs": 450, "screenshot": true },
+        { "holdKey": "KeyW", "durationMs": 1800 },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 1000 },
+        { "holdKey": "KeyW", "durationMs": 1400, "screenshot": true },
+        { "holdKey": "KeyS", "durationMs": 400 },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 1100 },
+        { "holdKeys": ["KeyW", "Space"], "durationMs": 500 },
+        { "waitMs": 1000 },
+        { "holdKey": "KeyW", "durationMs": 1800, "screenshot": true }
+      ]
+    },
+    {
+      "name": "birch_and_couloir_at_speed",
+      "description": "Practice drop-ins (keys 4 and 5) at 65 km/h. Carve through the birch belt and pop its lip, then drop into the spruce couloir, ride a bank and carry speed out of the mouth. Expect near misses, trunks close by, and quick recovery from any hit.",
+      "steps": [
+        { "pressKey": "Digit4", "waitMs": 400 },
+        { "holdKey": "KeyW", "durationMs": 1500 },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 600, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 650 },
+        { "holdKey": "KeyW", "durationMs": 1600, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 600 },
+        { "holdKeys": ["KeyW", "Space"], "durationMs": 450 },
+        { "holdKey": "KeyW", "durationMs": 1500, "screenshot": true },
+        { "pressKey": "Digit5", "waitMs": 400 },
+        { "holdKey": "KeyW", "durationMs": 1400 },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 600, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 700 },
+        { "holdKey": "KeyW", "durationMs": 1200, "screenshot": true },
+        { "holdKeys": ["KeyW", "KeyD"], "durationMs": 600 },
+        { "holdKeys": ["KeyW", "KeyA"], "durationMs": 600 },
+        { "holdKey": "KeyW", "durationMs": 2200, "screenshot": true }
+      ]
+    }
+  ],
+  "showcasePresets": [
+    "summit_establishing",
+    "bowl_carve_hero",
+    "skier_closeup",
+    "birch_couloir_shafts",
+    "fjord_rorbuer_arrival",
+    "lip_launch_motion"
+  ]
+}
