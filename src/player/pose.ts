@@ -3,7 +3,7 @@ import { clamp, damp, lerp, smoothstep, wrapAngle } from '../core/rng.ts';
 import { HIT } from '../core/config.ts';
 import type { SkierState } from '../physics/SkierSim.ts';
 import type { HeightField } from '../world/heightfield.ts';
-import { BODY, PART, SCARF_LINKS } from './Skier.ts';
+import { BODY, PART, SCARF_LINKS, bone } from './Skier.ts';
 
 const X = new THREE.Vector3(1, 0, 0);
 const Y = new THREE.Vector3(0, 1, 0);
@@ -14,16 +14,6 @@ const vz = new THREE.Vector3();
 const q1 = new THREE.Quaternion();
 const q2 = new THREE.Quaternion();
 const one = new THREE.Vector3(1, 1, 1);
-
-/** Bone matrix from joint `a` to `b`, with -Z turned toward `front`. */
-function bone(out: THREE.Matrix4, a: THREE.Vector3, b: THREE.Vector3, front: THREE.Vector3): void {
-  vy.subVectors(a, b).normalize();
-  vz.copy(front).multiplyScalar(-1).addScaledVector(vy, front.dot(vy));
-  if (vz.lengthSq() < 1e-6) vz.set(0, 0, 1).addScaledVector(vy, -vy.z);
-  vz.normalize();
-  vx.crossVectors(vy, vz);
-  out.makeBasis(vx, vy, vz).setPosition(a);
-}
 
 const ikD = new THREE.Vector3();
 const ikH = new THREE.Vector3();
@@ -64,6 +54,8 @@ export class SkierPose {
   private readonly up = new THREE.Vector3(0, 1, 0);
   private readonly root = new THREE.Matrix4();
   private comp = 0;
+  private vyPrev = 0;
+  private load = 0;
   private compV = 0;
   private air = 0;
   private brakeSide = 1;
@@ -75,6 +67,8 @@ export class SkierPose {
   reset(): void {
     this.comp = 0;
     this.compV = 0;
+    this.load = 0;
+    this.vyPrev = 0;
     this.air = 0;
     this.brakeSide = 1;
     this.wobble = 0;
@@ -82,16 +76,23 @@ export class SkierPose {
   }
 
   impact(speed: number): void {
-    this.compV += Math.min(9, speed * 0.85);
+    // Enough to fold the legs 0.12 m on a hop and the full 0.35 m on the biggest lip.
+    this.compV += clamp(5 + speed * 3.0, 0, 30);
   }
 
   update(st: SkierState, view: PoseView, field: HeightField, parts: THREE.Matrix4[], dt: number): void {
     // Leg suspension: 6 Hz, damping ratio 0.7.
     const w = 6 * 2 * Math.PI;
+    // Knees read the ground: a compression squeezes the legs, a roll-over lets them out again.
+    const squeeze = dt > 1e-4 && st.grounded && !this.fresh ? clamp(((st.vy - this.vyPrev) / dt) * 0.011, -0.07, 0.17) : 0;
+    this.vyPrev = st.vy;
+    this.load += (squeeze - this.load) * damp(9, dt);
     let left = dt;
     while (left > 0) {
       const h = Math.min(left, 1 / 120);
-      this.compV += (-w * w * this.comp - 2 * 0.7 * w * this.compV) * h;
+      // The legs give at once and press back out more slowly, so the eye gets to see the hit being taken.
+      const k = this.compV < 0 && this.comp > this.load ? w * 0.24 : w;
+      this.compV += (-k * k * (this.comp - this.load) - 2 * 0.7 * k * this.compV) * h;
       this.comp = clamp(this.comp + this.compV * h, -0.08, 0.35);
       left -= h;
     }
@@ -137,7 +138,7 @@ export class SkierPose {
     const carve = Math.min(1, Math.abs(st.lean) / 0.8);
     const ball = tumble > 0 ? smoothstep(1, 0.75, tumble) : 0;
     const crouch = clamp(
-      0.24 + 0.50 * st.tuck * (1 - air) + 0.24 * brake + this.comp * 1.9 + carve * 0.18 + air * (0.42 + 0.2 * st.grab) + ball * 0.6 - view.finished * 0.16,
+      0.24 + 0.15 * smoothstep(3, 18, st.speed) * (1 - st.tuck) + 0.50 * st.tuck * (1 - air) + 0.24 * brake + this.comp * 2.3 + carve * 0.18 + air * (0.42 + 0.2 * st.grab) + ball * 0.6 - view.finished * 0.16,
       0, 1,
     );
     const hipH = lerp(0.97, 0.47, crouch);
@@ -147,7 +148,7 @@ export class SkierPose {
 
     // Skis: each follows its own snow height, edged toward the inside of the turn.
     const edgeRoll = airborne ? st.lean * 0.4 : clamp(st.lean * 1.05 + brake * this.brakeSide * 0.55 + slopeLean * 0.45, -1.05, 1.05);
-    const spread = 0.135 + 0.07 * carve + 0.05 * brake + 0.03 * this.comp;
+    const spread = 0.135 + 0.045 * smoothstep(3, 18, st.speed) + 0.05 * carve + 0.05 * brake + 0.16 * Math.max(0, this.comp);
     const ankles = [new THREE.Vector3(), new THREE.Vector3()];
     const inv = new THREE.Matrix4();
     for (let k = 0; k < 2; k++) {
@@ -155,12 +156,17 @@ export class SkierPose {
       const lead = s === inside ? -0.13 * carve - 0.05 * brake : 0.06 * carve;
       const pos = new THREE.Vector3(s * spread, 0, lead + (airborne ? s * 0.03 : 0));
       const m = parts[k === 0 ? PART.skiL : PART.skiR];
+      let pitch = 0;
       vz.copy(pos).applyMatrix4(this.root);
       if (!airborne && tumble === 0) {
         const lift = clamp((field.height(vz.x, vz.z) - vz.y) * this.up.y, -0.16, 0.2);
-        pos.y += lift + 0.004 + Math.abs(Math.sin(edgeRoll)) * 0.045;
+        pos.y += lift - 0.022 + Math.abs(Math.sin(edgeRoll)) * 0.034;
+        // Bed the whole length: pitch each ski to the snow under its own shovel and tail.
+        const fore = field.height(vz.x + forward.x * 0.6, vz.z + forward.z * 0.6) - vz.y - forward.y * 0.6;
+        const aft = field.height(vz.x - forward.x * 0.6, vz.z - forward.z * 0.6) - vz.y + forward.y * 0.6;
+        pitch = clamp(Math.atan2((fore - aft) * this.up.y, 1.2), -0.3, 0.3);
       } else pos.y += air * 0.02;
-      q1.setFromAxisAngle(Z, -edgeRoll);
+      q1.setFromAxisAngle(X, pitch).multiply(q2.setFromAxisAngle(Z, -edgeRoll));
       if (airborne) q1.multiply(q2.setFromAxisAngle(X, 0.10 * air));
       m.compose(pos, q1, one);
       ankles[k].set(0, BODY.ankle, 0.03).applyMatrix4(m);
@@ -170,7 +176,7 @@ export class SkierPose {
 
     // Upper body: quiet, countering the skis and facing down the hill.
     const counter = clamp(rel, -1.7, 1.7);
-    const flex = 0.36 + 0.86 * st.tuck * (1 - air * 0.5) + this.comp * 1.5 + 0.12 * carve + 0.16 * brake + air * 0.30 + ball * 0.9 - view.finished * 0.26;
+    const flex = 0.36 + 0.76 * st.tuck * (1 - air * 0.5) + this.comp * 1.5 + 0.12 * carve + 0.16 * brake + air * 0.30 + ball * 0.9 - view.finished * 0.26;
     const tm = parts[PART.torso];
     const qt = new THREE.Quaternion()
       .setFromAxisAngle(Y, counter * 0.55)
@@ -183,7 +189,8 @@ export class SkierPose {
       .multiply(q2.setFromAxisAngle(X, -flex * 0.42));
     parts[PART.pelvis].compose(hip, qp, one);
 
-    const neck = new THREE.Vector3(0, 0.485, -0.015).applyMatrix4(tm);
+    // In a tuck the chin comes up out of the collar, so the helmet still crowns the silhouette from behind.
+    const neck = new THREE.Vector3(0, 0.485 + 0.02 * st.tuck, -0.015 + 0.085 * st.tuck * (1 - air)).applyMatrix4(tm);
     const qh = new THREE.Quaternion()
       .setFromAxisAngle(Y, counter * 0.86)
       .multiply(q1.setFromAxisAngle(Z, -lean * 0.25))
@@ -196,7 +203,7 @@ export class SkierPose {
     for (let k = 0; k < 2; k++) {
       const s = k === 0 ? -1 : 1;
       const h = new THREE.Vector3(s * BODY.hipX, -0.03, 0).applyMatrix4(parts[PART.pelvis]);
-      front.set(Math.sin(lean) * 0.55 + s * 0.10, 0.1, -1).normalize();
+      front.set(Math.sin(lean) * 0.55 + s * (0.10 + 1.5 * Math.max(0, this.comp)), 0.1, -1).normalize();
       solve(h, ankles[k], BODY.thigh, BODY.shin, front, knee);
       bone(parts[k === 0 ? PART.thighL : PART.thighR], h, knee, front);
       bone(parts[k === 0 ? PART.shinL : PART.shinR], knee, ankles[k], front);
@@ -216,6 +223,10 @@ export class SkierPose {
       hand.lerp(vz.set(s * 0.46, 0.24, -0.34), brake * 0.7);
       hand.lerp(vz.set(s * 0.32, 0.20 - 0.12 * stroke, -0.22 - 0.34 * stroke), push);
       hand.lerp(vz.set(s * 0.30, 0.10, -0.34), view.finished);
+      // Hands ride out and up for balance while the legs take a landing.
+      const brace = Math.max(0, this.comp) * (1 - st.tuck * 0.6);
+      hand.x += s * 0.45 * brace;
+      hand.y += 0.55 * brace;
       hand.applyAxisAngle(Y, counter * 0.5);
       hand.add(hip);
       if (st.grab > 0.01 && k === 1) {
@@ -224,10 +235,12 @@ export class SkierPose {
       }
       const shoulder = new THREE.Vector3(s * BODY.shoulderX, BODY.shoulderY, 0).applyMatrix4(tm);
       const elbow = new THREE.Vector3();
-      front.set(s * 0.75, -0.55, 0.45).normalize();
+      front.set(s * 0.62, -0.62, 0.48).normalize();
       solve(shoulder, hand, BODY.upperArm, BODY.foreArm, front, elbow);
-      bone(parts[k === 0 ? PART.armL : PART.armR], shoulder, elbow, vz.set(0, 0, -1).clone());
-      bone(parts[k === 0 ? PART.foreL : PART.foreR], elbow, hand, Y);
+      // Both halves of the sleeve share one hinge plane, so the elbow never wrings the cloth.
+      front.negate();
+      bone(parts[k === 0 ? PART.armL : PART.armR], shoulder, elbow, front);
+      bone(parts[k === 0 ? PART.foreL : PART.foreR], elbow, hand, front);
       const poleDir = new THREE.Vector3(s * 0.16, -0.62, 0.60)
         .lerp(vz.set(s * 0.10, 0.02, 1), st.tuck * (1 - air))
         .lerp(vz.set(s * 0.30, -0.55, 0.75), air)

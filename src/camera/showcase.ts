@@ -49,10 +49,10 @@ export const PRESETS: Record<string, Preset> = {
     opening: true,
   },
   powder_carve_hero: {
-    start: c => ({ s: openSnow(c, 215, 40), speed: 19 }),
-    input: t => ({ steer: t < 0.95 ? 1 : -1 }),
-    until: t => t > 2.05,
-    shot: { eye: [2.7, -1.75, 4.6], target: [0.55, 0.72, 0], fov: 50 },
+    start: c => ({ s: openSnow(c, 215, 40), speed: 21 }),
+    input: () => ({ steer: -1 }),
+    until: t => t > 1.3,
+    shot: { eye: [-1.2, -1.15, 2.7], target: [0.22, 0.74, 0], fov: 54 },
     flow: 0.75,
     aurora: 5.5,
   },
@@ -89,7 +89,7 @@ export const PRESETS: Record<string, Preset> = {
       return { tuck: st.grounded, steer: st.grounded ? steerTo(st, c, 30) : 0, popPressed: st.grounded && gap < 2.2 && gap > 0, popHeld: gap < 2.2 };
     },
     until: (t, st) => (!st.grounded && st.airTime > 0.92) || t > 5,
-    shot: { eye: [5.6, -1.9, 2.6], target: [-0.1, -0.35, -0.5], fov: 54 },
+    shot: { eye: [4.3, -1.7, 2.3], target: [-0.1, 0.05, 0.1], fov: 54 },
     flow: 0.85,
     aurora: 6.5,
   },

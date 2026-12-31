@@ -9,16 +9,19 @@ uniform vec3 uMoonColor;
 uniform sampler2D uAurora;
 uniform float uAuroraGain;
 uniform sampler2D uNoise;
+uniform sampler2D uSnow;
+uniform sampler2D uRock;
 uniform float uGlowSide;
 uniform vec4 uHeadPos;
 uniform vec3 uHeadDir;
 uniform vec4 uLanterns[4];
 uniform vec4 uVillage;
 
-const vec3 SKY_ZENITH = vec3(0.0040, 0.0095, 0.0390);
-const vec3 SKY_MID = vec3(0.0130, 0.0460, 0.1520);
-const vec3 SKY_HORIZON = vec3(0.1000, 0.2200, 0.4500);
-const vec3 AFTERGLOW = vec3(0.6900, 0.3500, 0.2600);
+const vec3 SKY_ZENITH = vec3(0.0030, 0.0075, 0.0330);
+const vec3 SKY_MID = vec3(0.0095, 0.0360, 0.1250);
+const vec3 SKY_HORIZON = vec3(0.0560, 0.1540, 0.3450);
+const vec3 AFTERGLOW = vec3(0.9200, 0.3700, 0.2700);
+const vec3 SKYLIGHT = vec3(0.0460, 0.1000, 0.2700);
 const vec3 LAMP = vec3(1.0, 0.69, 0.35);
 const vec3 AMBER = vec3(1.0, 0.455, 0.112);
 
@@ -30,10 +33,12 @@ float hash21(vec2 p) {
 
 vec3 skyBase(vec3 d) {
   float y = max(d.y, 0.0);
-  vec3 c = mix(SKY_HORIZON, SKY_MID, smoothstep(0.0, 0.30, y));
-  c = mix(c, SKY_ZENITH, smoothstep(0.18, 0.95, y));
-  float side = smoothstep(0.15, 1.0, normalize(d.xz + 1e-5).x * uGlowSide);
-  c += AFTERGLOW * 0.42 * side * exp(-pow((y - 0.012) / 0.075, 2.0));
+  vec3 c = mix(SKY_HORIZON, SKY_MID, smoothstep(0.0, 0.24, y));
+  c = mix(c, SKY_ZENITH, smoothstep(0.14, 0.85, y));
+  // The sun is just under the edge of the sea: a low band of rose, wide and thin.
+  float side = smoothstep(-0.25, 0.95, normalize(d.xz + 1e-5).x * uGlowSide - 0.35 * normalize(d.xz + 1e-5).y - 0.2);
+  c += AFTERGLOW * 0.38 * side * exp(-pow((y - 0.004) / 0.085, 2.0));
+  c += vec3(0.20, 0.09, 0.22) * 0.40 * side * exp(-pow((y - 0.10) / 0.12, 2.0));
   return c;
 }
 
@@ -50,15 +55,15 @@ float fogAmount(vec3 p) {
   float dist = length(v);
   float dy = v.y / 420.0;
   float k = abs(dy) < 1e-3 ? 1.0 : (1.0 - exp(-dy)) / dy;
-  float depth = 0.00042 * exp(-max(cameraPosition.y, 0.0) / 420.0) * k * dist;
-  // Thin mist sheet hanging over the fjord.
-  float mist = exp(-pow((p.y - 60.0) / 34.0, 2.0)) * smoothstep(500.0, 3200.0, dist) * 0.20;
+  float depth = 0.00036 * exp(-max(cameraPosition.y, 0.0) / 420.0) * k * dist;
+  // Sea smoke: a thin bank lying on the fjord and in the mouths of the valleys.
+  float mist = exp(-pow((p.y - 40.0) / 70.0, 2.0)) * smoothstep(1400.0, 5200.0, dist) * 0.26;
   return 1.0 - exp(-depth) * (1.0 - mist);
 }
 
 vec3 fogColor(vec3 dir) {
-  vec3 d = normalize(vec3(dir.x, max(dir.y, 0.015), dir.z));
-  return mix(skyBase(d), vec3(0.030, 0.092, 0.260), 0.35);
+  vec3 d = normalize(vec3(dir.x, max(dir.y, 0.02), dir.z));
+  return mix(skyBase(d), vec3(0.026, 0.090, 0.250), 0.30);
 }
 
 /** Haze is smooth, so opaque meshes evaluate it per vertex: rgb colour, a amount. */
@@ -70,25 +75,29 @@ vec3 applyFog(vec3 c, vec3 p) {
   return mix(c, fogColor(normalize(p - cameraPosition)), fogAmount(p));
 }
 
+/** The massif behind stands between the moon and the shore, so its light thins out toward the water. */
+float moonReach(float y) { return mix(0.50, 1.0, smoothstep(0.0, 190.0, y)); }
+
 /** Headlamp pool, four nearest lanterns and the village glow. */
 vec3 warmLight(vec3 p, vec3 n) {
   vec3 sum = vec3(0.0);
   vec3 v = p - uHeadPos.xyz;
   float d = length(v);
-  if (d < 30.0) {
+  if (d < 34.0) {
     vec3 l = v / max(d, 0.001);
-    float cone = smoothstep(0.80, 0.985, dot(l, uHeadDir));
-    sum += LAMP * uHeadPos.w * cone * max(dot(n, -l) * 0.7 + 0.3, 0.0) / (1.0 + d * d * 0.030) * smoothstep(30.0, 14.0, d) * smoothstep(2.5, 7.0, d) * 1.5;
+    float c = dot(l, uHeadDir);
+    float cone = smoothstep(0.78, 0.97, c) * 0.55 + smoothstep(0.93, 0.995, c) * 0.6;
+    sum += LAMP * uHeadPos.w * cone * max(dot(n, -l) * 0.75 + 0.25, 0.0) / (1.0 + d * d * 0.022) * smoothstep(34.0, 16.0, d) * smoothstep(1.5, 6.0, d) * 1.7;
   }
   // Lanterns arrive sorted by distance with zero power beyond reach.
   for (int i = 0; i < 4; i++) {
     if (uLanterns[i].w <= 0.0) break;
     vec3 q = uLanterns[i].xyz - p;
     float e = dot(q, q);
-    sum += AMBER * uLanterns[i].w * max(dot(n, q / sqrt(e + 0.01)) * 0.6 + 0.4, 0.0) / (1.0 + e * 0.30) * smoothstep(400.0, 60.0, e);
+    sum += AMBER * uLanterns[i].w * max(dot(n, q / sqrt(e + 0.01)) * 0.6 + 0.4, 0.0) / (1.0 + e * 0.22) * smoothstep(500.0, 60.0, e) * 1.25;
   }
-  vec3 w = vec3((p.x - uVillage.x) * 0.42, p.y - uVillage.y, p.z - uVillage.z);
-  sum += AMBER * uVillage.w * 0.20 / (1.0 + dot(w, w) * 0.0060);
+  vec3 w = vec3((p.x - uVillage.x) * 0.36, p.y - uVillage.y, p.z - uVillage.z);
+  sum += AMBER * uVillage.w * 0.16 / (1.0 + dot(w, w) * 0.0050);
   return sum;
 }
 `;
@@ -103,10 +112,42 @@ float shadowAt(vec3 p) {
   float edge = max(e.x, e.y);
   if (edge > 0.99 || c.z > 1.0) return 1.0;
   c.z -= 0.0012;
-  const float t = 0.8 / 1536.0;
+  const float t = 0.85 / 1536.0;
   float s = texture(uShadowMap, c + vec3(-t, -t, 0.0)) + texture(uShadowMap, c + vec3(t, -t, 0.0))
     + texture(uShadowMap, c + vec3(-t, t, 0.0)) + texture(uShadowMap, c + vec3(t, t, 0.0));
   return mix(s * 0.25, 1.0, smoothstep(0.85, 0.99, edge));
+}
+`;
+
+/** Snow as a lit material: moon, open sky, aurora and lamplight, with blue light bleeding through thin edges. */
+export const SNOW_LIGHT = /* glsl */ `
+/**
+ * Skylight out of the moon. Two broad lamps stand low over the fjord, the rose afterglow on the open side and the
+ * curtains on the other, so ripples keep a warm flank and a cold one after the moon has gone behind the ridge.
+ */
+vec3 skyFill(vec3 N, vec3 aurora) {
+  float west = max(dot(N, vec3(uGlowSide * 0.785, 0.300, -0.542)) + 0.10, 0.0);
+  float north = max(dot(N, vec3(-uGlowSide * 0.700, 0.340, -0.628)) + 0.10, 0.0);
+  return SKYLIGHT * (0.16 + 0.30 * N.y)
+    + vec3(0.086, 0.112, 0.262) * west * west * 1.32
+    + (vec3(0.036, 0.108, 0.244) + aurora * 0.34) * north * north * 1.42;
+}
+vec3 snowLight(vec3 albedo, vec3 Nd, vec3 V, float direct, float sky, float gloss, vec3 aurora, vec3 warm) {
+  float ndl = dot(Nd, uMoonDir);
+  float wrap = clamp((ndl + 0.10) / 1.10, 0.0, 1.0);
+  // Light scatters about inside deep snow, so a face square to the moon gains less than its angle says.
+  wrap = 1.22 * (1.0 - exp(-1.15 * wrap));
+  vec3 ambient = skyFill(Nd, aurora) * sky;
+  float graze = pow(1.0 - clamp(ndl, 0.0, 1.0), 3.0);
+  vec3 bleed = vec3(0.030, 0.090, 0.330) * graze * (0.22 + 0.50 * direct) * 0.62;
+  vec3 col = albedo * (uMoonColor * wrap * direct * 0.70 + ambient * (1.0 - 0.46 * direct) + bleed + warm);
+  vec3 H = normalize(V + uMoonDir);
+  float ndh = max(dot(Nd, H), 0.0);
+  col += uMoonColor * direct * pow(ndh, mix(14.0, 110.0, gloss)) * mix(0.035, 0.42, gloss);
+  // Forward scatter toward the lens when looking into the moon.
+  float fwd = pow(max(dot(-V, uMoonDir), 0.0), 4.0);
+  col += uMoonColor * direct * fwd * 0.10;
+  return col;
 }
 `;
 

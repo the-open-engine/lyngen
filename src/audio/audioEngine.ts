@@ -2,6 +2,7 @@ import { clamp, lerp, smoothstep } from '../core/rng.ts';
 import type { ReactiveMetrics, SimEvent } from '../core/types.ts';
 import type { SkierState } from '../physics/SkierSim.ts';
 import { Layers } from './layers.ts';
+import { sectionAt } from '../world/profile.ts';
 import { OneShots } from './oneshots.ts';
 
 const MASTER = 0.85;
@@ -22,6 +23,9 @@ export class AudioEngine {
   private brakeGain = 0;
   private bells = 0;
   private gust = 0;
+  private bitten = 0;
+  private nextTink = 0;
+  private space: ConvolverNode | null = null;
 
   get initialized(): boolean {
     return this.ctx !== null;
@@ -58,8 +62,22 @@ export class AudioEngine {
       seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
       d[i] = seed / 2147483648;
     }
-    this.layers = new Layers(ctx, this.master, noise);
-    this.shots = new OneShots(ctx, this.master, noise);
+    // Cold open air: a sparse early slap off the walls, then a long dark tail.
+    const tail = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 2.6), ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const w = tail.getChannelData(c);
+      let low = 0;
+      for (let i = 0; i < w.length; i++) {
+        const u = i / w.length;
+        low += (d[(i * 3 + c * 7919) % d.length] - low) * (0.55 - 0.47 * u);
+        w[i] = low * (1 - u) ** 2.6 * Math.min(1, i / (ctx.sampleRate * 0.012)) * 0.6;
+      }
+    }
+    this.space = ctx.createConvolver();
+    this.space.buffer = tail;
+    this.space.connect(this.master);
+    this.layers = new Layers(ctx, this.master, this.space, noise);
+    this.shots = new OneShots(ctx, this.master, this.space, noise);
     void ctx.resume().catch(() => {});
     this.applyMaster(0.4);
   }
@@ -92,9 +110,10 @@ export class AudioEngine {
 
   resetRun(): void {
     this.bells = 0;
+    this.bitten = 0;
   }
 
-  update(st: SkierState, flow: number, time: number, active: boolean, finished: boolean): void {
+  update(st: SkierState, flow: number, time: number, active: boolean, finished: boolean, near: { side: number; dist: number }): void {
     const m = this.metrics;
     const v = st.speed;
     const v01 = clamp(v / 30, 0, 1);
@@ -121,7 +140,20 @@ export class AudioEngine {
       glideHz: lerp(500, 2400, v01) * (st.snowType === 'powder' ? 0.8 : 1.15),
       flow,
       finished,
+      rush: active ? 0.5 * smoothstep(5.5, 0.6, near.dist) * smoothstep(6, 26, v) : 0,
+      rushPan: clamp(near.side, -0.85, 0.85),
+      section: sectionAt(s),
     });
+    // The edge taking hold: one crisp bite at the start of each turn.
+    const sign = edge > 0.5 ? Math.sign(st.edge) : 0;
+    if (sign !== 0 && sign !== this.bitten) {
+      this.bitten = sign;
+      if (this.running && grounded && active && v > 8) this.shots?.bite(-sign, v01 * texture);
+    }
+    if (m.fjordGain > 0.05 && time > this.nextTink) {
+      if (this.running && this.nextTink > 0) this.shots?.tink(m.fjordGain);
+      this.nextTink = time + 1.6 + 2.8 * (0.5 + 0.5 * Math.sin(time * 12.9));
+    }
   }
 
   on(e: SimEvent): void {
@@ -146,6 +178,8 @@ export class AudioEngine {
     this.master?.disconnect();
     this.tone?.disconnect();
     this.limiter?.disconnect();
+    this.space?.disconnect();
+    this.space = null;
     if (this.ctx) void this.ctx.close().catch(() => {});
     this.ctx = null;
     this.layers = null;

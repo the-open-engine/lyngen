@@ -132,11 +132,13 @@ Keep the 250 ms catch-up. Captures run on a software renderer at a low frame rat
 | Main | RGBA16F, MSAA 4×; front to back, sky last at far depth |
 | Post | Bloom half → quarter → eighth and back, then a single grade pass |
 
-**Terrain:** 6 clipmap rings, 96×96 cells, cell size 1, 2, 4, 8, 16, 32 m, centre shifted ahead by a quarter of each ring's half-width. Each ring snaps to twice its cell size. The hole is one cell undersized all round, and overlapped outer vertices sink by 0.25 cell, so no trim strips are needed. Outer 15 % of each ring morphs to the next. Outside the baked field, clamp and blend into fog and the backdrop. Normals come from an RGBA8 normal texture with mipmaps plus shader detail.
+**Terrain:** 6 clipmap rings, 96×96 cells, cell size 1, 2, 4, 8, 16, 32 m, centre shifted ahead by a quarter of each ring's half-width. Each ring snaps to twice its cell size. The hole is one cell undersized all round, and overlapped outer vertices sink by 0.25 cell, so no trim strips are needed. Outer 15 % of each ring morphs to the next. Outside the baked field, clamp and blend into fog and the backdrop. Normals come from an RGBA8 normal texture with mipmaps plus shader detail. The last ring stops about 1.5 km ahead, short of the tide line from the summit, so a fixed 16 m grid (`SHORE` in `Terrain.ts`) carries the home shore until that ring reaches it.
 
-**Trees:** three `InstancedMesh` LODs per species, re-bucketed when the skier has moved 8 m: under 45 m full, under 160 m simple, beyond that crossed cards. Cap instances per bucket and set `count`; never recreate buffers.
+**Trees:** two `InstancedMesh` levels per species, re-bucketed when the skier has moved 8 m: under 40 m full, under 108 m simple. Beyond that every tree is one card in a single sorted instanced draw. Its picture comes from an impostor atlas (8 views per species) drawn once from the near models at start-up in `Forest.paintCards`, so mid and far trees keep the near trees' crown, tiers and snow. The mesh and the card dissolve into each other between 88 and 100 m. Trees between the lens and the skier dissolve too. Cap instances per bucket and set `count`; never recreate buffers.
 
 **Particles:** stateless. CPU writes only spawn position, velocity, time and size into a ring buffer; the vertex shader integrates motion. Use partial buffer updates.
+
+**Tracks:** rows are laid after each simulation step, every 0.4 m, so arcs stay round at any frame rate. Both ends taper over 1.7 m. A landing presses one of 12 pooled crater patches into the snow, sized by impact, and throws spray low and behind the skis (`SnowFx.splash`).
 
 **Headlamp and lanterns** are shader terms, not Three lights. The scene has one `DirectionalLight`.
 
