@@ -40,6 +40,7 @@ src/
   camera/
     ChaseCamera.ts         [2]
     ShowcaseCamera.ts      [2→3] six presets
+    FinishCamera.ts        [3] results view: clearest sight line to the skier
   render/
     ViewAdapter.ts         [2] the stage boundary (§3)
     TerrainClipmap.ts      [2→3] geometry shared by both stages
@@ -109,7 +110,7 @@ interface ViewAdapter {
 
 **Stage 2, greybox.** `MeshLambertMaterial` flat colours, one `HemisphereLight`, one `DirectionalLight` with a single shadow map, plain fog, gradient background. Primitive trees, rocks, cabins and skier; ribbon trail; simple spray points. A soft blob under the skier shows height in air. The moon direction already matches bible §4.1. No textures, no post, no custom sky. Palette values follow the bible so contrast can be judged. Audio layers and HUD are functional.
 
-**Stage 3, flagship.** Adds `FlagshipView`, `LightBake`, shaders, rig art and final audio polish. It may not edit `physics/`, `PlayerSim.ts`, `CourseSpec.ts`, `Heightfield.ts`, `Features.ts` or collider data. Visual meshes must fit the existing colliders. `?view=greybox` stays available for regression checks. Trajectory hashes from `simulate()` must be identical before and after.
+**Stage 3, flagship.** Adds `FlagshipView`, `LightBake`, shaders, rig art and final audio polish. It may not edit `physics/`, `PlayerSim.ts`, `CourseSpec.ts`, `Heightfield.ts`, `Features.ts` or collider data. Visual meshes must fit the existing colliders. `?view=greybox` stays available for regression checks. Trajectory hashes from `simulate()` must be identical before and after. One later exception, made on playtest evidence: `PlayerSim.breakFence`, `shed` and `wayRound` stop the shore fence and cabins from trapping the skier. Hashes for runs that touch neither are unchanged.
 
 ---
 
@@ -210,13 +211,13 @@ interface GameState {
   position: { x: number; y: number; z: number };
   velocity: { x: number; y: number; z: number };
   groundedOrActive: boolean;   // true = skis on snow
-  failureCount: number;        // hard crashes this run; glances are not failures
+  failureCount: number;        // hard crashes since the last restart, kept across practice keys; glances are not failures
   failureReason: 'tree'|'rock'|'structure'|'overrotation'|'impact'|'out_of_bounds'|'debug'|null;
   inFailureOrRecovery: boolean; // true only during the 0.65 s lockout
   paused: boolean;
   finished: boolean;
   audio: {
-    initialized: boolean; muted: boolean; running: boolean;
+    initialized: boolean; muted: boolean; running: boolean; voices: number; // running is false while silent
     reactiveMetrics: { wind: number; edge: number; powder: number; fjord: number;
                        forest: number; pad: number; lastTransient: string|null };
   };
@@ -259,3 +260,34 @@ interface GameState {
 **Stage 2 exit:** build passes; capture smoke passes; seeds are repeatable and varied; a scripted safe-line run finishes on all 3 seeds with ≤ 2 crashes; bible §2.8 passes; Stage 2 limits hold.
 
 **Stage 3 exit:** trajectory hashes unchanged; `lastFlagship` within limits; all 6 presets match bible §6; bible §3 value rules hold in the captures; zero errors.
+
+---
+
+## 9. Flagship as built
+
+Where this differs from sections 4 and 5, this section is right. Code lives in `src/render/flagship/`, shared GLSL in `src/shaders/common.ts`, visual terrain and the light bake in `src/world/Alpine.ts` and `LightBake.ts`.
+
+- **Terrain:** 8-level clipmap, 96 cells a side, culled by quadrant, plus six strips for the far range. The reflection draws the strips at half density.
+- **Shadows:** three nested cascades (13, 62 and 270 m), then baked long shadows to the horizon. A cascade is cleared once, before the prop casters and the skier draw into it; `autoClear` stays off for the whole pass, or the skier would wipe the props.
+- **Undergrowth:** `Forest.undergrowth` adds knee-high birch with no colliders. Keep it low and off the safe line.
+- **Measured:** see the birch budget below; the showcase presets are lighter. No hardware GPU was available, so flagship frame rate is unmeasured.
+- **Shoreline:** the bed below the tide keeps an unbroken slope at the waterline, and the wet band, ice plates and lapping edge all widen with the pixel footprint.
+- **Software tier, live play only:** 0.54 render scale, 1024 shadow maps (2048 for the widest cascade), no GTAO, volumetrics, MSAA or anisotropy. Foliage is drawn in three steps (`SoftKit` in `Instances.ts`): spruces as solid cut-outs with depth, birch wood with depth, then birch twig cards sorted far to near without depth writes. Never let see-through cards write depth here; they erase the trunks and trees behind them. Solid shapes switch detail level outright and only twigs cross-fade. Spires and limbs widen to about a pixel. Shadows use `pcfLong` in all three cascades: a fixed tap pattern along the pixel's footprint, with no random rotation. FXAA runs at source size, then a sharp bicubic enlarges to the canvas. A fence skips drawing while the last frame is unfinished, so simulation and input stay in real time at 3 to 5 drawn frames a second. Stills and showcase views always run the full chain.
+- **World load:** `view.prepare()` bakes a new seed (about 0.6 s) before tick timing starts, so tick statistics exclude it.
+
+- **Birch budget:** the birch belt (1300 to 1660 m) is the heaviest place. Held frames redraw all three cascades at once, so measure those, with a moving chase camera, on every mountain. Autopilot sweeps now peak at 595k triangles and 121 calls over all 8 mountains, held or live. Spruces have a fourth, 38-triangle level past 175 m that is also their caster in the widest cascade, and the skier is drawn into the second cascade only when their shadow can leave the first.
+
+**Focal pass**
+
+- **Skier:** `flagship/skier/` holds one skinned mesh in one draw (18k triangles, 33 bones). `sculpt.ts` has the modelling tools, `anatomy.ts` the figure, `material.ts` one PBR shader keyed by part id, and `Skier.ts` the IK, cloth springs and scarf. It is drawn into one or two cascades as well as the view, so each triangle counts two or three times.
+- **Pose:** `player/SkierPose.ts` turns snapshots into posture for both views. `SkierRig` is only used by `?view=greybox`.
+- **Snow effects:** `SkiEffects` decides what the skis do to the snow. `Tracks` draws grooves, skids and landing bowls in one draw; every mark feathers in and out. `Spray` draws all particles in one draw; its torn detail is world-space noise, so sprites join into one plume, and it thins out along the sight line to the skier.
+- **Payoff light:** `post.flash` and `post.flashSide` light the rim of vision.
+- **Type:** `src/ui/fonts/*.ttf` is an original face, inlined by Vite. Rebuild it with `node tools/build-font.mjs`.
+- **HUD:** the line at bottom right is the real descent profile of the current seed.
+- **Audio:** `Mix` accepts any `BaseAudioContext`, so an `OfflineAudioContext` can render it for checks. `AudioEngine` schedules nothing while the context sleeps, because a stopped clock would hold voices open.
+- **Seeds:** `N` cycles `MOUNTAINS` in `Game.ts`.
+- **Skis on snow:** the body stands between vertical and the slope normal, so `Skier.lay()` fits each ski separately: pitch from the snow under tip and tail, roll from the real normal, then the edge angle. Grooves end at `Skier.marks` (the tails, or underfoot in a skid), because the track overlay would otherwise paint over the skis.
+- **Shore fence:** `Rails.ts` holds every panel whole and smashed in one mesh, and folds the hidden one to a point. The `smash` event (value = fence panel) swaps them; `start` mends the fence. The greybox view does not show the break.
+- **Finish view:** `camera/FinishCamera.ts` tests sight lines to boots, hips and helmet against terrain, colliders, rocks, shingle, racks and the pier, then settles on the clearest angle. `berth()` eases the drawn skier out of the pier's timber edge, which has no collider. It is presentation only. `world/Harbour.ts` places the shingle and keeps it to pebbles where skiers stop.
+- `window.__LY` is the live view and `window.__game` the game, in dev builds only.

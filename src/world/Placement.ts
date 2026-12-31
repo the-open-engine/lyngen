@@ -24,6 +24,8 @@ export interface Collider {
   top: number;
   /** Radius of soft branches, 0 for none. */
   soft: number;
+  /** Index into `fences` for old rails that give way when hit, otherwise -1. */
+  fence: number;
 }
 
 export interface Gate { s: number; x: number; half: number; air: boolean }
@@ -275,7 +277,7 @@ function placeShore(
       const cx = x + len / 2;
       const y = hf.heightAt(cx, z);
       out.fences.push({ x: cx, y, z, half: len / 2, top: y + 1.05 });
-      out.colliders.push(box('structure', cx, z, len / 2, 0.12, 0, y + 1.05));
+      out.colliders.push({ ...box('structure', cx, z, len / 2, 0.12, 0, y + 1.05), fence: out.fences.length - 1 });
       x += len;
     }
     x = Math.max(x, end[1]);
@@ -298,9 +300,9 @@ function placeShore(
 }
 
 function circle(kind: HazardKind, x: number, z: number, r: number, top: number, soft: number): Collider {
-  return { kind, x, z, r, hx: 0, hz: 0, cos: 1, sin: 0, top, soft };
+  return { kind, x, z, r, hx: 0, hz: 0, cos: 1, sin: 0, top, soft, fence: -1 };
 }
 
 function box(kind: HazardKind, x: number, z: number, hx: number, hz: number, yaw: number, top: number): Collider {
-  return { kind, x, z, r: Math.hypot(hx, hz), hx, hz, cos: Math.cos(yaw), sin: Math.sin(yaw), top, soft: 0 };
+  return { kind, x, z, r: Math.hypot(hx, hz), hx, hz, cos: Math.cos(yaw), sin: Math.sin(yaw), top, soft: 0, fence: -1 };
 }

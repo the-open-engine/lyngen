@@ -18,8 +18,11 @@ export interface RenderStats {
 /** The stage boundary. Views only read simulation data; Stage 3 adds a second implementation. */
 export interface ViewAdapter {
   build(world: WorldData, quality: QualitySettings): void;
+  /** Loads a newly built world. Called before frame timing starts, because it is a load, not a tick. */
+  prepare?(): void;
   update(snap: SimSnapshot, events: readonly SimEvent[], cam: CameraState, dt: number): void;
-  render(): void;
+  /** `still` asks for a full-quality held frame, whatever the tier. */
+  render(still?: boolean): void;
   showcase(preset: ShowcasePreset, world: WorldData): void;
   resize(w: number, h: number, dpr: number): void;
   stats(): RenderStats;

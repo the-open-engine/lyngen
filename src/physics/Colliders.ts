@@ -26,6 +26,8 @@ export class Colliders {
   private readonly cells: (number[] | undefined)[] = [];
   private readonly paid: Uint8Array;
   private readonly wasAbove: Uint8Array;
+  /** Fence panels already smashed this run. They no longer touch anything. */
+  private readonly broken: Uint8Array;
   readonly hit: Hit = { index: -1, nx: 0, nz: 0, depth: 0, closing: 0, solid: false };
   /** Hazards passed closely this step: index and side (-1 left, +1 right). */
   readonly near: { count: number; side: number; cleared: boolean } = { count: 0, side: 0, cleared: false };
@@ -35,6 +37,7 @@ export class Colliders {
     this.list = list;
     this.paid = new Uint8Array(list.length);
     this.wasAbove = new Uint8Array(list.length);
+    this.broken = new Uint8Array(list.length);
     list.forEach((c, i) => {
       const reach = Math.max(c.r, c.soft) + MARGIN;
       const c0 = Math.max(0, Math.floor((c.x - reach - X_MIN) / CELL));
@@ -48,6 +51,12 @@ export class Colliders {
   reset(): void {
     this.paid.fill(0);
     this.wasAbove.fill(0);
+    this.broken.fill(0);
+  }
+
+  /** Takes a hazard out of play until the next run. */
+  smash(i: number): void {
+    this.broken[i] = 1;
   }
 
   at(x: number, z: number): readonly number[] {
@@ -97,6 +106,7 @@ export class Colliders {
     const hs = Math.hypot(b.vx, b.vz);
     for (let k = 0; k < ids.length; k++) {
       const i = ids[k];
+      if (this.broken[i] === 1) continue;
       const c = this.list[i];
       const above = b.y > c.top - 0.05;
       const gap = this.separation(c, b.x, b.z) - T.skierRadius;
@@ -144,7 +154,7 @@ export class Colliders {
     for (let d = 1.5; d < max; d += 1.5) {
       const ax = x + dx * d;
       const az = z + dz * d;
-      for (const i of this.at(ax, az)) if (this.separation(this.list[i], ax, az) < 1.1) return d;
+      for (const i of this.at(ax, az)) if (this.broken[i] === 0 && this.separation(this.list[i], ax, az) < 1.1) return d;
     }
     return max;
   }

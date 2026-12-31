@@ -3,10 +3,10 @@ import type { Disposer } from './Disposer.ts';
 import type { ZoneId } from '../world/CourseSpec.ts';
 import { KEY_ACTIONS, ZONE_KEYS } from './keys.ts';
 
-export type Command = 'start' | 'restart' | 'pause' | 'mute';
+export type Command = 'start' | 'restart' | 'pause' | 'mute' | 'mountain';
 
 const COMMANDS: Readonly<Record<string, Command>> = {
-  Enter: 'start', NumpadEnter: 'start', KeyR: 'restart', KeyP: 'pause', Escape: 'pause', KeyM: 'mute',
+  Enter: 'start', NumpadEnter: 'start', KeyR: 'restart', KeyP: 'pause', Escape: 'pause', KeyM: 'mute', KeyN: 'mountain',
 };
 
 export interface Edge { action: Action; down: boolean; time: number }

@@ -65,6 +65,7 @@ Rules:
 | `S`/`↓` | Hockey-stop brake | **Fresh press:** committed backflip if predicted airtime ≥ 0.85 s, otherwise a grab |
 | `Space` | Tap: pop. Hold: preload, release: big pop | Buffered pop on touchdown |
 | `R` / `P`,`Esc` / `M` | Restart / pause / mute | same |
+| `N` | Another mountain (title, pause and results only) | – |
 | `1`–`6` | Practise a zone: a fresh run from that zone at 65 km/h. No medals or bests. | same |
 | `Enter`, click | Start; ignored while running | |
 
@@ -149,6 +150,8 @@ Lips are 14–30 m wide, not full-width. Going around is always possible and alw
 - **Collider honesty.** Tree colliders are trunks only (r 0.20–0.35). Branches are soft: snow puff, −3% speed. Rock colliders are inset 10% from the visible surface. Skier radius is 0.35.
 - **Crash test.** A crash needs *both* closing speed along the contact normal ≥ 9 m/s *and* a near-centre hit, `|b| ≤ 0.55·(r₁+r₂)`.
 - **Everything else glances.** Deflect along the tangent, lose 8–20% speed, spray bark or sparks, shake, keep full control.
+- **Fences break.** Old rails give way to any contact. A hard square hit is still a crash, but it tumbles through and stands up on the downhill side; a lighter one bursts through for 10–22% of speed. The skier is past the fence within 2 s of impact, always.
+- **Cabins shed.** A crash on a cabin front throws the skier along the wall to its corner, facing the gap. A glance skims the wall without losing speed on every touch.
 - **Clearing.** Passing over a rock's top height is a clear, and pays as a near miss.
 - **Terrain never kills.** Ridges and gully sides are skiable walls. By `|x| = 230` they rise ≥ 90 m above the course, more than the 71 m that 43 m/s can climb, so there are no invisible walls. Going beyond `|x| = 250` triggers a safety recovery with reason `out_of_bounds`; it must never occur in playtests.
 - **Water is a finish.** Crossing the shore at speed gives a short water skim, then the finish. It is never a failure.
@@ -159,14 +162,18 @@ Lips are 14–30 m wide, not full-width. Going around is always possible and alw
 
 | | Slow | Fast (≥ 38 m/s) |
 |---|---|---|
-| Distance / height | 5.6 / 2.3 | 7.8 / 1.9 |
-| Vertical FOV | 54° | 72° |
+| Distance / height | 4.7 / 2.05 | 5.3 / 1.7 |
+| Vertical FOV | 54° | 74°, 86° at most with kicks |
 | Look-ahead along velocity | 6 m | 16 m |
 
 - Critically damped: position τ 0.12 s, yaw τ 0.18 s. The camera follows *velocity*, not heading, so spins and skids read clearly.
-- Roll into carves ≤ 5°. In air: +1.2 m distance, tilt down to show the landing, FOV +3°.
+- The camera reads the crest ahead: it rises and tips before a drop instead of after it.
+- Roll into carves 4.5° slow, 7.5° fast, on a spring. In air: +1.2 m distance, tilt down to show the landing, FOV +3°.
 - Landing dip ∝ impact, ≤ 0.35 m. Trauma-squared shake ≤ 1.2°. Surge FOV kick +4° over 0.12 s, decaying over 0.5 s.
-- Never clips terrain (≥ 0.8 m clearance). Trees between camera and skier dither out.
+- Hitstop: a heavy landing holds time at 12% for up to 0.07 s, a glance or crash for about 0.03 s. Presentation only, so results never change.
+- A preload squeezes the lens and drops the camera; the pop releases both.
+- Near misses shove the camera away from the object and light that edge of vision; threads, lines and stomps light both edges.
+- Never clips terrain or rocks (≥ 0.8 m clearance). Trees between camera and skier dither out.
 - `prefers-reduced-motion`: no shake, roll × 0.3, FOV range halved.
 
 ### 2.8 Acceptance checks for the Fun Director
@@ -271,7 +278,7 @@ HDR half-float scene with 4× MSAA → GTAO (half-res, normals rebuilt from dept
 Speed effects start above 28 m/s: radial blur ≤ 6 px at the edges, chromatic offset ≤ 1.5 px, frost streaks. The central 50% of the frame stays sharp. Snow midtones must not bloom.
 
 ### 4.6 Focal subject
-Skier, about 14k triangles. Procedural articulated rig: hips, spine, head, two-bone arms and legs, poles, and skis with flex. Inverse kinematics keeps both skis on the snow. Inside leg flexes more than the outside; hip angulates into the turn; hands stay forward.
+Skier, about 18k triangles. Procedural articulated rig: hips, spine, head, two-bone arms and legs, poles, and skis with flex. Inverse kinematics keeps both skis on the snow. Inside leg flexes more than the outside; hip angulates into the turn; hands stay forward.
 Secondary motion: jacket hem, pack straps, pole swing, buff tail. Poses: idle breathing, push, tuck, carve, brake, preload, pop, grab, spin, flip, absorb, wobble, tumble, finish slash.
 
 ### 4.7 Particles
@@ -281,26 +288,27 @@ Up to 6,000 GPU-driven instances: carve fan from the loaded edge (direction and 
 The far shore has 3 ranges of jagged Lyngen peaks 700–1,600 m tall, 4–9 km away, with couloirs and hanging glaciers. The fjord mouth opens right of centre to hold the twilight band. Every frame looking downhill must contain fjord, far peaks and sky until the trees close in.
 
 ### 4.9 Interface
-≤ 5% of the viewport while playing. System sans-serif stack, tabular numerals, white with a soft dark shadow, no panels.
-- Bottom left: speed (large) and `km/h` (small). Beside it, a hairline Flow bar and multiplier.
-- Right edge: hairline altitude line with a moving tick.
-- Trick and split callouts: one line, lower centre, 0.9 s.
+≤ 5% of the viewport while playing. Our own Lyngen typeface (condensed, small caps, tabular numerals), white with an ink halo over an eased dusk gradient, no panels. Measured text contrast stays at or above 4.5:1.
+- Bottom left: speed (large) and `km/h` (small). Above it, the multiplier and a five-cell Flow bar in aurora colours.
+- Bottom right: time, altitude and the mountain's own profile with a moving dot.
+- Trick and split callouts: one line, upper centre over the far peaks, 1.15 s, with the style points earned.
 - Title: `LYNGEN` wordmark, one prompt line, one controls line. Pause and results use the same restraint. Pausing never hides the view.
 
 ---
 
 ## 5. Procedural Web Audio
 
-The `AudioContext` is created on the first click or key. All sound is synthesised; no files. Bus: sources → compressor (−14 dB, 3:1) → limiter → master. Mute ramps over 40 ms. Pause ducks to 15% through a low-pass.
+The `AudioContext` is created on the first click or key. All sound is synthesised; no files. Bus: beds and hits → compressor (−14 dB, 3:1) → limiter → master, with a generated valley reverb on a send. Mute, pause, a lost window and a hidden tab all fade out in about 0.1 s, then suspend the context: true silence. Hits duck the beds for an instant.
 
 | Layer | Synthesis | Driven by |
 |---|---|---|
-| Wind | Pink noise, 2 moving band-passes (300–1,400 Hz), slow gusts | speed², altitude; fuller in air |
-| Edge | White noise, high-pass 1.8–5 kHz with resonant bite | edge × slip × surface; ice is brighter |
-| Powder | Brown noise, low-pass 180–500 Hz, amplitude-modulated | load, depth |
-| Forest | Muffled wind plus sparse creaks and bough dumps | tree density |
+| Wind | Wide pink body, torn mid, a thin whistle and a tearing top past 90 km/h | speed², altitude; fuller in air |
+| Edge | White noise with resonant bite, a singing edge note that climbs with the turn, ski chatter and a low rumble | edge × slip × surface; ice is brighter |
+| Powder | Brown noise, low-pass 180–500 Hz, plus crumbling crust grains | load, depth |
+| Forest | Muffled gusts; every trunk that crosses your shoulder whips past on its side | tree density |
 | Fjord | Slow filtered noise laps, distant mooring bell, low hull knock | proximity below `y=120` |
-| Aurora pad | Detuned sines and triangles, open fifths in D, adds upper partials | Flow |
+| Aurora pad | Detuned pairs through an opening low-pass; one chord per zone, all in D's scale | Flow, zone |
+| Pulse | A quiet half-beat pluck at 116 bpm from ×2, with a soft kick higher up | Multiplier |
 
 | Transient | Recipe |
 |---|---|
@@ -313,7 +321,7 @@ The `AudioContext` is created on the first click or key. All sound is synthesise
 | Glance / crash | Woody or stony tick / thump, muffled 300 ms low-pass, breath |
 | Finish | Long spray hiss, then lapping water and a resolved D chord |
 
-Voices are pooled: ≤ 24 active nodes in steady state, ≤ 12 one-shots.
+Beds hold 25 fixed sources. One-shots are capped at 30 voices, and quiet ones give way at 16. Every one-shot disconnects its chain when it ends.
 
 ---
 

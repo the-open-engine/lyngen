@@ -1,10 +1,13 @@
 import {
-  BoxGeometry, CapsuleGeometry, Group, Matrix4, Mesh, MeshLambertMaterial, Quaternion, SphereGeometry, Vector3, type BufferGeometry,
+  BoxGeometry, CapsuleGeometry, Group, Matrix4, Mesh, MeshLambertMaterial, Quaternion, SphereGeometry, Vector3, type BufferGeometry, type Material,
 } from 'three';
 import type { Disposer } from '../core/Disposer.ts';
 import { lerp } from '../core/math.ts';
 import type { SimSnapshot } from './PlayerSim.ts';
 import type { SkierPose } from './SkierPose.ts';
+
+export type SkierPart = 'fabric' | 'shell' | 'lens';
+export type SkierMaterial = (color: string, part: SkierPart) => Material;
 
 const UP = new Vector3(0, 1, 0);
 const COM = 0.85;
@@ -28,17 +31,18 @@ export class SkierRig {
   private readonly v = Array.from({ length: 10 }, () => new Vector3());
   private readonly q = new Quaternion();
 
-  constructor(d: Disposer) {
-    const mat = (color: string): MeshLambertMaterial => d.add(new MeshLambertMaterial({ color }));
-    const jacket = mat('#1c7bd6');
-    const trousers = mat('#f0502a');
-    const helmet = mat('#f6c82e');
-    const dark = mat('#1a2230');
-    const ski = mat('#e8452c');
+  /** The flagship view passes its own lit materials; the greybox view uses flat ones. */
+  constructor(d: Disposer, make: SkierMaterial = color => new MeshLambertMaterial({ color })) {
+    const mat = (color: string, part: SkierPart): Material => d.add(make(color, part));
+    const jacket = mat('#1c7bd6', 'fabric');
+    const trousers = mat('#f0502a', 'fabric');
+    const helmet = mat('#f6c82e', 'shell');
+    const dark = mat('#1a2230', 'lens');
+    const ski = mat('#e8452c', 'shell');
     const limb = d.add(new CapsuleGeometry(1, 1, 3, 8));
     const box = d.add(new BoxGeometry(1, 1, 1));
     const ball = d.add(new SphereGeometry(1, 12, 8));
-    const add = (g: BufferGeometry, m: MeshLambertMaterial, parent: Group = this.flip): Mesh => {
+    const add = (g: BufferGeometry, m: Material, parent: Group = this.flip): Mesh => {
       const mesh = new Mesh(g, m);
       mesh.castShadow = true;
       parent.add(mesh);

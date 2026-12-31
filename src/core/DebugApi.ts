@@ -67,7 +67,7 @@ function readState(game: Game, sim: PlayerSim): GameState {
     position: { x: r3(c.x), y: r3(c.y), z: r3(c.z) },
     velocity: { x: r3(c.vx), y: r3(c.vy), z: r3(c.vz) },
     groundedOrActive: c.grounded,
-    failureCount: sim.failures,
+    failureCount: live ? game.failures : sim.failures,
     failureReason: sim.failureReason,
     inFailureOrRecovery: c.crashed,
     paused: live && game.mode === 'paused',
@@ -98,9 +98,9 @@ export function installDebugApi(game: Game): void {
     triggerCollisionTest: () => {
       if (game.mode === 'paused') game.setPaused(false);
       if (game.mode !== 'running') game.restart();
-      const before = game.sim.failures;
+      const before = game.failures;
       game.sim.forceCrash();
-      return { triggered: game.sim.failures > before, failureCount: game.sim.failures, failureReason: game.sim.failureReason ?? '' };
+      return { triggered: game.failures > before, failureCount: game.failures, failureReason: game.sim.failureReason ?? '' };
     },
     warpTo: (anchor, speed) => game.practiseZone(anchor, speed),
     simulate: script => {

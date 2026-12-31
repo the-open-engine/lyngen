@@ -27,13 +27,20 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Build frozen Stage 2 baseline into dist/v1
+      - name: Build frozen Stage 2 greybox baseline into dist/v1
         run: |
-          git worktree add /tmp/lyngen-v1 1ed7c3f
+          git worktree add /tmp/lyngen-v1 d187f42
           (cd /tmp/lyngen-v1 && npm ci && npm run build)
           mkdir -p dist/v1
           cp -R /tmp/lyngen-v1/dist/. dist/v1/
           git worktree remove --force /tmp/lyngen-v1
+      - name: Build raw single-prompt v0 baseline into dist/v0
+        run: |
+          git worktree add /tmp/lyngen-v0 c44290a
+          (cd /tmp/lyngen-v0 && npm ci && npm run build)
+          mkdir -p dist/v0
+          cp -R /tmp/lyngen-v0/dist/. dist/v0/
+          git worktree remove --force /tmp/lyngen-v0
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

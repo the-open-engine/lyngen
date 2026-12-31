@@ -1,5 +1,5 @@
-/** Looping noise beds, generated once per context. */
-export interface NoiseBank { white: AudioBuffer; pink: AudioBuffer; brown: AudioBuffer }
+/** Looping noise beds, generated once per context. `grain` is broken crust, `gust` is wind that already swells and tears. */
+export interface NoiseBank { white: AudioBuffer; pink: AudioBuffer; brown: AudioBuffer; grain: AudioBuffer; gust: AudioBuffer }
 
 export function makeNoiseBank(ctx: BaseAudioContext): NoiseBank {
   const len = Math.floor(ctx.sampleRate * 3);
@@ -43,5 +43,57 @@ export function makeNoiseBank(ctx: BaseAudioContext): NoiseBank {
       }
       seal(o);
     }),
+    grain: make((o, r) => {
+      // Sparse cracks of many sizes, each ringing for a few samples.
+      let ring = 0;
+      let env = 0;
+      for (let i = 0; i < len; i++) {
+        const w = r();
+        if (Math.abs(w) > 0.986) env = Math.max(env, 0.25 + Math.abs(r()) * 0.75);
+        env *= 0.988;
+        ring = ring * 0.35 + r() * env;
+        o[i] = clampUnit(ring * 1.25);
+      }
+      seal(o);
+    }),
+    gust: make((o, r) => {
+      let a = 0, b = 0, tear = 0, goal = 0;
+      const hold = Math.floor(ctx.sampleRate * 0.07);
+      for (let i = 0; i < len; i++) {
+        if (i % hold === 0) goal = Math.pow(Math.abs(r()), 1.4);
+        tear += (goal - tear) * (24 / ctx.sampleRate);
+        const w = r();
+        a = 0.985 * a + w * 0.12;
+        b = 0.86 * b + w * 0.3;
+        o[i] = (a * 0.6 + b * 0.5) * (0.22 + tear * 1.5);
+      }
+      seal(o);
+    }),
   };
+}
+
+const clampUnit = (v: number): number => Math.max(-1, Math.min(1, v));
+
+/** The valley answering: a dark, wide tail with two late returns off the far walls. */
+export function makeValley(ctx: BaseAudioContext): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const len = Math.floor(rate * 2.9);
+  const buffer = ctx.createBuffer(2, len, rate);
+  let seed = 9091;
+  for (let c = 0; c < 2; c++) {
+    const o = buffer.getChannelData(c);
+    const walls = [0.29 + c * 0.05, 0.66 - c * 0.06];
+    let low = 0;
+    for (let i = 0; i < len; i++) {
+      seed = (Math.imul(seed, 196314165) + 907633515) | 0;
+      const t = i / rate;
+      let e = Math.exp(-t * 2.5) * Math.min(1, t * 60) * 0.55;
+      for (const w of walls) if (t > w) e += Math.exp(-(t - w) * 9) * (0.55 - w * 0.4) * Math.min(1, (t - w) * 120);
+      // Air eats the top end as the tail grows older.
+      const k = 0.5 * Math.exp(-t * 2.2) + 0.05;
+      low += ((seed / 2147483648) * e - low) * k;
+      o[i] = low;
+    }
+  }
+  return buffer;
 }

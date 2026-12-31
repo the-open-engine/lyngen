@@ -121,7 +121,7 @@
     },
     {
       "name": "birch_and_couloir_at_speed",
-      "description": "Practice drop-ins (keys 4 and 5) at 65 km/h. Carve through the birch belt and pop its lip, then drop into the spruce couloir, ride a bank and carry speed out of the mouth. Expect near misses, trunks close by, and quick recovery from any hit.",
+      "description": "Practice drop-ins (keys 4, 5 and 6) at 65 km/h. Carve through the birch belt and pop its lip, then drop into the spruce couloir, ride a bank and carry speed out of the mouth. Expect near misses, trunks close by, and quick recovery from any hit. Last, tuck along the shore and over the line: the final frame is the settled results view, with the whole skier in clear sight.",
       "steps": [
         { "pressKey": "Digit4", "waitMs": 400 },
         { "holdKey": "KeyW", "durationMs": 1500 },
@@ -138,7 +138,15 @@
         { "holdKey": "KeyW", "durationMs": 1200, "screenshot": true },
         { "holdKeys": ["KeyW", "KeyD"], "durationMs": 600 },
         { "holdKeys": ["KeyW", "KeyA"], "durationMs": 600 },
-        { "holdKey": "KeyW", "durationMs": 2200, "screenshot": true }
+        { "holdKey": "KeyW", "durationMs": 2200, "screenshot": true },
+        { "pressKey": "Digit6", "waitMs": 400 },
+        { "holdKey": "KeyW", "durationMs": 6000 },
+        { "holdKey": "KeyW", "durationMs": 6000, "screenshot": true },
+        { "holdKey": "KeyW", "durationMs": 6000 },
+        { "holdKey": "KeyW", "durationMs": 6000, "screenshot": true },
+        { "holdKey": "KeyW", "durationMs": 6000 },
+        { "waitMs": 6000 },
+        { "waitMs": 3000, "screenshot": true }
       ]
     }
   ],

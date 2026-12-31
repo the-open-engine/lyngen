@@ -1,6 +1,6 @@
 import type { SimEvent, SimEventType } from '../core/Events.ts';
 import { clamp, damp, wrapPi } from '../core/math.ts';
-import { Colliders } from '../physics/Colliders.ts';
+import { Colliders, type Hit } from '../physics/Colliders.ts';
 import {
   airForces, groundForces, makeBody, moveBody, predictAir, travelAngle, type Body, type SkiInput,
 } from '../physics/SkiPhysics.ts';
@@ -60,6 +60,9 @@ export function makeSnapshot(): SimSnapshot {
 }
 
 const LINE_BONUS = 600;
+
+/** Skimming along a wall, the skis point this far downhill of travel, radians. */
+const WALL_TURN = 0.8;
 
 export class PlayerSim {
   readonly world: WorldData;
@@ -133,6 +136,8 @@ export class PlayerSim {
   private crashed = false;
   private crashTime = 0;
   private crashSpeed = 0;
+  /** The crash was into a cabin front, so the tumble runs along it. */
+  private crashWall = false;
   private crashHeading = 0;
   private finishTime = 0;
   private zone = 0;
@@ -663,9 +668,11 @@ export class PlayerSim {
     if (c.test(b, px, pz)) {
       const h = c.hit;
       const kind = c.list[h.index].kind;
+      if (c.list[h.index].fence >= 0) return this.breakFence(h);
       b.x += h.nx * (h.depth + 0.01);
       b.z += h.nz * (h.depth + 0.01);
-      if (h.solid && this.immune <= 0 && !this.finished) this.crash(kind, h.nx, h.nz, h.closing);
+      if (h.solid && this.immune <= 0 && !this.finished) this.crash(kind, h.nx, h.nz, h.closing, c.list[h.index].hx > 1 ? h : null);
+      else if (c.list[h.index].hx > 1) this.shed(h);
       else this.glance(kind, h.nx, h.nz, h.closing);
       return;
     }
@@ -679,6 +686,63 @@ export class PlayerSim {
       this.crash('out_of_bounds', -Math.sign(b.x), 0, 10);
       b.x = Math.sign(b.x) * 244;
     }
+  }
+
+  /**
+   * Old rails give way. A hard square hit is still a crash, but it tumbles through and stands up on the downhill side; anything
+   * less bursts through on the same line for some speed. Nobody slides along a fence or gets penned in above it.
+   */
+  private breakFence(h: Hit): void {
+    this.colliders.smash(h.index);
+    this.emit('smash', this.colliders.list[h.index].fence, this.sideOf(h.nx, h.nz), 'structure');
+    if (this.crashed) return;
+    if (h.solid && this.immune <= 0 && !this.finished) return this.crash('structure', 0, 0, h.closing);
+    // Neighbouring panels in one pass count as one hit.
+    if (this.lastContact < 0.6) return;
+    this.scaleSpeed(0.9 - 0.12 * clamp(h.closing / 14, 0, 1));
+    this.stumble(h.closing, h.nx, h.nz, 'structure');
+  }
+
+  /**
+   * A cabin wall is wide enough to pen a skier in, so it sheds them: they skim along it to the way they were going, or to the
+   * nearer corner, without bleeding speed on every touch.
+   */
+  private shed(h: Hit): void {
+    const b = this.body;
+    if (h.closing <= 0) return;
+    const first = this.lastContact > 0.6;
+    const { tx, tz } = this.wayRound(h);
+    const along = b.vx * tx + b.vz * tz;
+    const keep = first ? 0.92 - 0.12 * clamp(h.closing / 14, 0, 1) : 1;
+    const v = Math.max(along * keep, this.finished || this.input.brake ? 0 : 5.5);
+    b.vx = tx * v + h.nx * 0.6;
+    b.vz = tz * v + h.nz * 0.6;
+    b.speed = Math.hypot(b.vx, b.vy, b.vz);
+    // The tips stay part-way down the hill, so the skis bite and turn for the fjord as soon as the corner is clear.
+    if (b.grounded) {
+      const travel = travelAngle(b);
+      b.heading = travel - clamp(travel, -WALL_TURN, WALL_TURN);
+    }
+    if (first) this.stumble(h.closing, h.nx, h.nz, 'structure');
+    else this.lastContact = 0.1;
+  }
+
+  /** Unit direction along a wall to the best corner, and how far that is. Down the side of a cabin it is always downhill. */
+  private wayRound(h: Hit): { tx: number; tz: number; left: number } {
+    const b = this.body;
+    const c = this.colliders.list[h.index];
+    let tx = -h.nz;
+    let tz = h.nx;
+    const at = (b.x - c.x) * tx + (b.z - c.z) * tz;
+    const front = Math.abs(tz) <= 0.7;
+    const half = front ? c.hx : c.hz;
+    const along = clamp(b.vx * tx + b.vz * tz, -6, 6);
+    if (front ? at + along * 0.5 < 0 : tz > 0) {
+      tx = -tx;
+      tz = -tz;
+      return { tx, tz, left: half + at };
+    }
+    return { tx, tz, left: half - at };
   }
 
   private nearMiss(): void {
@@ -711,6 +775,10 @@ export class PlayerSim {
       this.lastContact = Math.min(this.lastContact, 0.1);
       return;
     }
+    this.stumble(closing, nx, nz, kind);
+  }
+
+  private stumble(closing: number, nx: number, nz: number, kind: string): void {
     this.lastContact = 0;
     this.counts.glances++;
     this.wobble = 0.22;
@@ -729,7 +797,7 @@ export class PlayerSim {
     this.crash('debug', 0, 0, 12);
   }
 
-  private crash(reason: FailureReason, nx: number, nz: number, force: number): void {
+  private crash(reason: FailureReason, nx: number, nz: number, force: number, wall: Hit | null = null): void {
     const b = this.body;
     this.failures++;
     this.failureReason = reason;
@@ -747,6 +815,14 @@ export class PlayerSim {
     b.vx *= k;
     b.vz *= k;
     b.vy = Math.max(b.vy, 0) + 2.4;
+    this.crashWall = Boolean(wall && Math.abs(nz) > 0.7);
+    if (wall && this.crashWall) {
+      // Thrown along a cabin front as far as its corner, to stand up facing the gap instead of the boards.
+      const { tx, tz, left } = this.wayRound(wall);
+      const v = clamp((left + 1.6) / T.tumbleTime, 4, 18);
+      b.vx = tx * v + nx * 1.5;
+      b.vz = tz * v + nz * 1.5;
+    }
     this.flow *= 0.4;
     this.flowHold = 0;
     this.surgeLeft = 0;
@@ -784,9 +860,13 @@ export class PlayerSim {
     }
     if (this.colliders.test(b, b.x, b.z)) {
       const h = this.colliders.hit;
-      b.x += h.nx * (h.depth + 0.02);
-      b.z += h.nz * (h.depth + 0.02);
-      if (h.closing > 0) {
+      const fence = this.colliders.list[h.index].fence >= 0;
+      if (fence) this.breakFence(h);
+      else {
+        b.x += h.nx * (h.depth + 0.02);
+        b.z += h.nz * (h.depth + 0.02);
+      }
+      if (h.closing > 0 && !fence) {
         b.vx += h.nx * h.closing;
         b.vz += h.nz * h.closing;
       }
@@ -827,14 +907,20 @@ export class PlayerSim {
     const going = travelAngle(b);
     let best = fall;
     let bestScore = -1e9;
-    for (let i = -5; i <= 5; i++) {
+    let bestClear = 0;
+    const consider = (i: number): void => {
       const h = fall + i * 0.2;
-      const score = this.colliders.clearance(b.x, b.z, h, 36) - Math.abs(i) * 1.1 - Math.abs(wrapPi(h - going)) * 2;
+      const clear = this.colliders.clearance(b.x, b.z, h, 36);
+      const score = clear - Math.abs(i) * 1.1 - (this.crashWall ? 0 : Math.abs(wrapPi(h - going)) * 2);
       if (score > bestScore) {
         bestScore = score;
         best = h;
+        bestClear = clear;
       }
-    }
+    };
+    for (let i = -5; i <= 5; i++) consider(i);
+    // Penned in by a wall: stand up facing round its corner instead.
+    if (bestClear < 12) for (const i of [-6, 6, -7, 7, -8, 8]) consider(i);
     return wrapPi(best);
   }
 

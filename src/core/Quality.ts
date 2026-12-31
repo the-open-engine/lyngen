@@ -4,6 +4,8 @@ export interface QualitySettings {
   tier: Tier;
   /** Multiplier on CSS pixels. */
   pixelRatio: number;
+  /** Scene resolution relative to the canvas while playing on a software rasteriser. */
+  scale: number;
   shadowSize: number;
   particles: number;
   antialias: boolean;
@@ -26,8 +28,8 @@ export function detectQuality(): QualitySettings {
   const forced = new URLSearchParams(location.search).get('quality');
   const tier: Tier = forced === 'flagship' || forced === 'software' ? forced : SOFTWARE.test(rendererName()) ? 'software' : 'flagship';
   return tier === 'flagship'
-    ? { tier, pixelRatio: Math.min(2, window.devicePixelRatio || 1), shadowSize: 2048, particles: 600, antialias: true }
-    : { tier, pixelRatio: 0.8, shadowSize: 1024, particles: 320, antialias: false };
+    ? { tier, pixelRatio: Math.min(2, window.devicePixelRatio || 1), scale: 1, shadowSize: 2048, particles: 5200, antialias: true }
+    : { tier, pixelRatio: 1, scale: 0.54, shadowSize: 1024, particles: 3000, antialias: false };
 }
 
 /** Keeps the drawing buffer under 2560 x 1440 pixels. */
