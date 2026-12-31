@@ -1,7 +1,5 @@
 import * as THREE from 'three';
 import { Rng } from '../core/rng.ts';
-import { MOON } from '../world/shade.ts';
-import { rockTexture, snowTexture } from './textures.ts';
 
 /** Uniforms shared by every world material, so sky, snow, water and skier always agree. */
 export interface GlobalUniforms {
@@ -12,12 +10,7 @@ export interface GlobalUniforms {
   uMoonColor: { value: THREE.Color };
   uAurora: { value: THREE.Texture | null };
   uAuroraGain: { value: number };
-  /** Baked per mountain by the terrain: normal, snow type and hollow; moonlight and open sky. */
-  uSurface: THREE.IUniform<THREE.Texture | null>;
-  uLight: THREE.IUniform<THREE.Texture | null>;
   uNoise: { value: THREE.Texture };
-  uSnow: { value: THREE.Texture };
-  uRock: { value: THREE.Texture };
   uShadowMap: { value: THREE.Texture | null };
   uShadowMatrix: { value: THREE.Matrix4 };
   uHeadPos: { value: THREE.Vector4 };
@@ -27,7 +20,7 @@ export interface GlobalUniforms {
   uGlowSide: { value: number };
 }
 
-export const MOON_DIR = new THREE.Vector3(...MOON);
+export const MOON_DIR = new THREE.Vector3(-0.8, 0.56, 0.26).normalize();
 
 /** 256² tiling noise: value, its two slopes, and a second finer value. Shared by all shaders. */
 function noiseTexture(): THREE.DataTexture {
@@ -91,14 +84,10 @@ export function createGlobals(): GlobalUniforms {
     uTime: { value: 0 },
     uWind: { value: 0.4 },
     uMoonDir: { value: MOON_DIR.clone() },
-    uMoonColor: { value: new THREE.Color(1.16, 1.38, 1.74) },
+    uMoonColor: { value: new THREE.Color(0xbfd4ff).multiplyScalar(1.6) },
     uAurora: { value: null },
     uAuroraGain: { value: 1 },
-    uSurface: { value: null },
-    uLight: { value: null },
     uNoise: { value: noiseTexture() },
-    uSnow: { value: snowTexture() },
-    uRock: { value: rockTexture() },
     uShadowMap: { value: null },
     uShadowMatrix: { value: new THREE.Matrix4() },
     uHeadPos: { value: new THREE.Vector4(0, 0, 0, 0) },

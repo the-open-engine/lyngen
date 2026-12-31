@@ -238,54 +238,17 @@ export function placeTrees(rng: Rng, rules: PlacementRules, rocks: readonly Rock
     if (rng.next() > thin * (0.62 + 0.55 * grove.at(s / 60, d / 45))) continue;
     add(spine.x(s) + rng.sign() * d, s, 7.6);
   }
+  // Forest belt that gives the lower mountain its dark skirt from above.
+  for (let i = 0; i < 2300; i++) {
+    const s = rng.range(1170, 1840);
+    const d = rng.range(80, 440);
+    if (rng.next() > 0.7 + 0.9 * grove.at(s / 120, d / 90)) continue;
+    add(spine.x(s) + rng.sign() * d, s, 8.4);
+  }
   // Shore birches beside the apron.
   for (let i = 0; i < 90; i++) {
     const s = rng.range(1700, 1860);
     add(spine.x(s) + rng.sign() * rng.range(20, 90), s, 9);
-  }
-  return plantStands(rng.fork('stands'), rules, trees, spacing);
-}
-
-/**
- * The woods away from the line. Trees gather in stands with open snow between them, tall at the heart and ragged at
- * the rim, and keep off ground too steep to hold soil. The glade beside the line is only ever thinned, never added to.
- */
-function plantStands(rng: Rng, rules: PlacementRules, glade: readonly Tree[], spacing: Spacing): Tree[] {
-  const { field, spine } = rules;
-  const broad = new Noise2(rng.fork('broad'));
-  const ragged = new Noise2(rng.fork('ragged'));
-  const wood = (x: number, s: number): number => broad.at(x / 74, s / 96) + 0.45 * ragged.at(x / 24, s / 27);
-  const steep = (x: number, s: number): number => {
-    field.sample(x, -s, g);
-    return Math.hypot(g.hx, g.hz);
-  };
-  const g = { h: 0, hx: 0, hz: 0 };
-  const trees = glade.filter(t => {
-    const s = -t.z;
-    const d = Math.abs(t.x - spine.x(s));
-    if (s < 1240 || d < 34) return true;
-    return steep(t.x, s) < 0.72 && wood(t.x, s) > -0.10 - smoothstep(70, 34, d) * 0.5;
-  });
-  for (let i = 0; i < 15000; i++) {
-    const s = rng.range(1150, 1868);
-    const d = rng.range(60, 452);
-    const x = spine.x(s) + rng.sign() * d;
-    const size = rng.next();
-    const lone = rng.next();
-    const tint = rng.next();
-    const heart = wood(x, s) - 0.06 - smoothstep(1690, 1860, s) * 0.22 - smoothstep(0.35, 0.75, 1 - (s - 1150) / 420) * 0.25;
-    if (heart < 0 && lone > 0.035) continue;
-    if (Math.abs(x) > 500 || steep(x, s) > 0.70 || g.h < 2.2) continue;
-    // Bible 2.4 spacing wherever a skier could stray; closed canopy only far up the banks.
-    if (!spacing.tryAdd(x, s, d < 125 ? 7.6 : 5.2)) continue;
-    const spruce = lone > 0.12 + smoothstep(1420, 1240, s) * 0.30 + smoothstep(1700, 1850, s) * 0.35 || heart > 0.42;
-    const grown = 0.72 + 0.62 * smoothstep(0, 0.40, heart);
-    trees.push({
-      x, y: g.h - 0.12, z: -s, spruce, tint,
-      scale: (spruce ? 0.78 + 0.52 * size : 0.68 + 0.42 * size) * grown,
-      yaw: tint * 97.3 % 6.283,
-      lean: spruce ? 0.01 : 0.05,
-    });
   }
   return trees;
 }

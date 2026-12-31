@@ -5,18 +5,16 @@ const SCALE = [587.33, 659.25, 739.99, 880, 987.77] as const;
 export class OneShots {
   private readonly ctx: AudioContext;
   private readonly out: AudioNode;
-  private readonly space: AudioNode;
   private readonly noise: AudioBuffer;
   private turn = 0;
 
-  constructor(ctx: AudioContext, out: AudioNode, space: AudioNode, noise: AudioBuffer) {
+  constructor(ctx: AudioContext, out: AudioNode, noise: AudioBuffer) {
     this.ctx = ctx;
     this.out = out;
-    this.space = space;
     this.noise = noise;
   }
 
-  private tone(type: OscillatorType, f0: number, f1: number, dur: number, level: number, delay = 0, wet = false): void {
+  private tone(type: OscillatorType, f0: number, f1: number, dur: number, level: number, delay = 0): void {
     const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -27,7 +25,6 @@ export class OneShots {
     g.gain.exponentialRampToValueAtTime(level, t + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(g).connect(this.out);
-    if (wet) g.connect(this.space);
     o.start(t);
     o.stop(t + dur + 0.02);
     o.onended = () => {
@@ -74,21 +71,6 @@ export class OneShots {
     this.puff('lowpass', 1500 + 900 * k, 240, 0.4, 0.26 + 0.3 * k, 0.22 + 0.42 * k);
   }
 
-  /** Steel setting into snow at the top of a turn. */
-  bite(side: number, k: number): void {
-    this.puff('bandpass', 1500 + 1700 * k, 3600 + 900 * k, 1.6, 0.13, 0.10 + 0.22 * k, side * 0.5);
-    this.puff('lowpass', 420, 160, 0.6, 0.16, 0.10 + 0.16 * k, side * 0.3);
-  }
-
-  /** A halyard against a mast somewhere down at the pier. */
-  tink(level: number): void {
-    const f = 2350 + (this.turn * 190) % 400;
-    this.tone('sine', f, f * 0.998, 0.5, 0.05 * level * 4, 0, true);
-    this.tone('sine', f * 2.71, f * 2.7, 0.16, 0.02 * level * 4, 0, true);
-    if (this.turn > 1.6) this.tone('sine', f * 1.01, f, 0.4, 0.03 * level * 4, 0.21, true);
-    this.turn = (this.turn + 0.41) % 3;
-  }
-
   brush(side: number): void {
     this.puff('bandpass', 3400, 1300, 1.1, 0.26, 0.34, side * 0.7);
   }
@@ -121,7 +103,6 @@ export class OneShots {
     g.gain.exponentialRampToValueAtTime(0.0001, t + 1.9);
     mod.connect(dep).connect(car.frequency);
     car.connect(g).connect(this.out);
-    g.connect(this.space);
     car.start(t);
     mod.start(t);
     car.stop(t + 2);
@@ -135,6 +116,6 @@ export class OneShots {
   }
 
   finish(): void {
-    [293.66, 369.99, 440, 587.33].forEach((f, i) => this.tone('sine', f, f * 1.001, 2.6, 0.13, 0.15 + i * 0.16, true));
+    [293.66, 369.99, 440, 587.33].forEach((f, i) => this.tone('sine', f, f * 1.001, 2.6, 0.13, 0.15 + i * 0.16));
   }
 }

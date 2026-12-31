@@ -4,7 +4,7 @@ import { MOON_DIR, type GlobalUniforms } from '../render/globals.ts';
 import { Backdrop } from './Backdrop.ts';
 import { Course } from './course.ts';
 import { Forest } from './Forest.ts';
-import { Glow, Lanterns, Rocks, Smoke, Village } from './Props.ts';
+import { Glow, Lanterns, Rocks, Village } from './Props.ts';
 import { Aurora, Sky, Water } from './Sky.ts';
 import { Terrain } from './Terrain.ts';
 
@@ -24,7 +24,6 @@ export class World {
   private readonly backdrop: Backdrop;
   private readonly water: Water;
   private readonly glow: Glow;
-  private readonly smoke: Smoke;
   private readonly disposer = new Disposer();
   private seeded: THREE.Object3D[] = [];
 
@@ -42,14 +41,8 @@ export class World {
     this.aurora = new Aurora(globals);
     this.water = new Water(globals, this.village.streaks);
     this.glow = new Glow(pixels);
-    this.smoke = new Smoke(globals, pixels);
-    scene.add(this.terrain.group, this.forest.group, this.rocks.group, this.lanterns.mesh, this.water.mesh, this.sky.mesh);
+    scene.add(this.terrain.mesh, this.forest.group, this.rocks.mesh, this.lanterns.mesh, this.water.mesh, this.sky.mesh);
     shadowScene.add(this.forest.shadowGroup, this.rocks.shadow);
-  }
-
-  /** One-off paintings that need the renderer. */
-  prepare(gl: THREE.WebGLRenderer): void {
-    this.forest.paintCards(gl);
   }
 
   build(seed: string): void {
@@ -66,45 +59,23 @@ export class World {
     this.forest.setTrees(course.trees);
     this.rocks.set(course.rocks);
     this.lanterns.set(course.lanterns);
-    const map = course.field.range.bake();
-    const range = this.backdrop.build(course.field, map, this.disposer);
-    this.water.setMirror(this.backdrop.mirror(map, this.disposer));
+    const range = this.backdrop.build(course.field, this.disposer);
+    this.water.setSkyline(this.backdrop.skyline(course.field, this.disposer));
     const village = this.village.build(course.rng.fork('village'), course.field, course.spine, this.disposer, this.globals);
-    this.lanterns.doors = this.village.doors;
-    const hamlets = this.farShore(course);
-    const glow = this.glow.build(course.lanterns, [...this.village.windows, ...hamlets], this.disposer);
-    const smoke = this.smoke.build(this.village.chimneys, this.disposer);
-    this.seeded = [...range, village, glow, smoke];
+    const glow = this.glow.build(course.lanterns, this.village.windows, this.disposer);
+    this.seeded = [range, village, glow];
     this.scene.add(...this.seeded);
     const look = course.rng.fork('sky');
-    this.aurora.setPhase(look.range(0, 6.283), course.field.range.openSide);
-    this.globals.uGlowSide.value = course.field.range.openSide;
-  }
-
-  /** A few lamps across the water: somebody else's village, for scale. */
-  private farShore(course: Course): THREE.Vector4[] {
-    const rng = course.rng.fork('hamlets');
-    const range = course.field.range;
-    const out: THREE.Vector4[] = [];
-    for (let h = 0; h < 4; h++) {
-      const x = -3000 + h * 1750 + rng.range(-400, 400);
-      const n = Math.floor(rng.range(3, 8));
-      for (let i = 0; i < n; i++) {
-        const px = x + rng.range(-150, 150);
-        out.push(new THREE.Vector4(px, rng.range(9, 34), -(range.farCoast(px) + rng.range(20, 120)), rng.range(0.12, 0.26)));
-      }
-    }
-    return out;
+    this.aurora.setPhase(look.range(0, 6.283));
+    this.globals.uGlowSide.value = look.sign();
   }
 
   update(camera: THREE.PerspectiveCamera, lit: Uint8Array, x: number, z: number, dt: number, force = false): void {
     const e = camera.matrixWorld.elements;
     // Bias the fine rings toward what the lens is looking at.
     const l = Math.hypot(e[8], e[10]) || 1;
-    this.terrain.update(e[12] - (e[8] / l) * 18, e[14] - (e[10] / l) * 18, camera);
-    this.backdrop.update(camera);
+    this.terrain.update(e[12] - (e[8] / l) * 18, e[14] - (e[10] / l) * 18);
     this.forest.update(camera, force);
-    this.rocks.update(camera, force);
     this.lanterns.update(lit, x, z, dt, this.globals, this.glow);
     this.sky.update(camera);
   }

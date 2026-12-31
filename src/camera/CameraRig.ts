@@ -37,9 +37,6 @@ export class CameraRig {
   private lead = 0;
   private airDrop = 0;
   private dip = 0;
-  /** Degrees of lens squeeze: in on a landing, out on a pop. */
-  private kick = 0;
-  private rush = 0;
   private clock = 0;
 
   constructor() {
@@ -60,18 +57,12 @@ export class CameraRig {
     this.anchorY = st.y;
     this.speed01 = clamp(st.speed / 27.8, 0, 1);
     this.slope = this.measureSlope(st.x, st.z, this.yaw, field);
-    this.roll = this.lead = this.airDrop = this.dip = this.kick = this.rush = 0;
+    this.roll = this.lead = this.airDrop = this.dip = 0;
     this.blend = 1;
   }
 
   land(impact: number): void {
-    if (this.reduced) return;
-    this.dip = Math.min(0.12, impact * 0.013);
-    this.kick = -Math.min(3.2, impact * 0.34);
-  }
-
-  pop(): void {
-    if (!this.reduced) this.kick = 1.8;
+    if (!this.reduced) this.dip = Math.min(0.12, impact * 0.013);
   }
 
   private measureSlope(x: number, z: number, yaw: number, field: HeightField): number {
@@ -157,8 +148,6 @@ export class CameraRig {
     this.anchorY = clamp(this.anchorY, y - 1.2, y + 1.6);
     this.airDrop += ((st.grounded ? 0 : 0.5) - this.airDrop) * damp(st.grounded ? 3 : 4, dt);
     this.dip *= 1 - damp(7, dt);
-    this.kick *= 1 - damp(5.5, dt);
-    this.rush += (st.tuck * fast - this.rush) * damp(2.2, dt);
     const leanGoal = this.reduced ? 0 : clamp(-st.lean * 0.11, -CAM.maxRoll, CAM.maxRoll);
     this.roll += (leanGoal - this.roll) * damp(5, dt);
     this.lead += (st.edge * 1.6 - this.lead) * damp(3, dt);
@@ -179,7 +168,7 @@ export class CameraRig {
     g.yaw = this.yaw + this.lead / lerp(9, 16, s) * smoothstep(1, 8, st.speed);
     g.pitch = pitch + 0.03;
     g.roll = this.roll;
-    g.fov = this.reduced ? CAM.fovReduced : Math.min(CAM.fovFast, lerp(CAM.fovSlow, CAM.fovFast, s * s) + this.rush * 3.5 + this.kick);
+    g.fov = this.reduced ? CAM.fovReduced : lerp(CAM.fovSlow, CAM.fovFast, s * s);
   }
 
   /** Fixed shot for a showcase preset. */

@@ -47,12 +47,9 @@ export class Game {
   private time = 0;
   private auroraClock = 0;
   private shownFlow = 0.35;
-  /** Snow packed into the clothes: thrown on by falls and deep turns, shaken off slowly. */
-  private frost = 0.3;
   private freshView = true;
   private resultShown = false;
   private raf = 0;
-  private readonly found = new Int32Array(64);
 
   constructor(host: HTMLElement) {
     this.renderer = new Renderer(host, this.globals);
@@ -60,14 +57,13 @@ export class Game {
     this.skier = new Skier(this.globals);
     this.tracks = new Tracks(this.globals);
     this.fx = new SnowFx(this.globals, this.renderer.pixels);
-    this.renderer.scene.add(this.skier.mesh, this.tracks.group, this.fx.spray, this.fx.flakes);
+    this.renderer.scene.add(this.skier.mesh, this.tracks.mesh, this.fx.spray, this.fx.flakes);
     this.renderer.shadowScene.add(this.skier.shadow);
     this.hud = new Hud(host, {
       resume: () => this.togglePause(),
       restart: () => this.restart(),
       newMountain: () => this.newMountain(),
     });
-    this.world.prepare(this.renderer.gl);
     this.world.build(this.seed);
     this.sim = new SkierSim(this.world.course);
     this.input = new Input(this.renderer.canvas);
@@ -83,8 +79,6 @@ export class Game {
     window.addEventListener('resize', () => this.renderer.resize());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && !this.paused && (this.mode === 'riding' || this.mode === 'recovering')) this.togglePause();
-      // The title and finish scenes have no pause, but a hidden tab should still fall silent.
-      this.audio.setPaused(document.hidden || this.paused);
     });
     this.enterOpening();
   }
@@ -123,7 +117,6 @@ export class Game {
     this.input.clear();
     this.flow.reset();
     this.shownFlow = this.flow.value;
-    this.frost = 0.3;
     this.tracks.reset();
     this.fx.reset();
     this.pose.reset();
@@ -223,7 +216,6 @@ export class Game {
       const input: SimInput = { steer: 0, tuck: false, brake: false, popHeld: false, popPressed: false, ...preset.input(t, st, course) };
       this.sim.step(input);
       this.drainEvents(true);
-      this.tracks.step(st, course.field);
       t += PHYS.step;
       odd = !odd;
       if (odd) continue;
@@ -305,7 +297,6 @@ export class Game {
         this.syncPrev();
         this.sim.step(this.input.advance(this.simTime));
         this.drainEvents(false);
-        this.tracks.step(this.sim.state, this.world.course.field);
       }
     } else {
       this.simTime = now;
@@ -324,29 +315,11 @@ export class Game {
     this.refreshWorld(dt);
     const st = this.sim.state;
     const active = this.mode === 'riding' || this.mode === 'recovering' || this.mode === 'finished';
-    this.audio.update(st, this.flow.value, this.time, active, st.finished, this.nearest());
-    if (!this.paused) this.hud.update(st, dt, this.mode === 'riding' || this.mode === 'recovering');
+    this.audio.update(st, this.flow.value, this.time, active, st.finished);
+    if (!this.paused) this.hud.update(st, dt);
     this.perf.tick(performance.now() - t0);
     this.draw();
     this.perf.snapshot(this.renderer.gl.info);
-  }
-
-  /** Closest trunk or stone beside the skier: signed side and distance, for the rush of air as it passes. */
-  private nearest(): { side: number; dist: number } {
-    const { x, z, velYaw } = this.sim.state;
-    const { grid } = this.world.course;
-    const n = grid.query(x, z, this.found);
-    let dist = 99;
-    let side = 0;
-    for (let k = 0; k < n; k++) {
-      const dx = grid.x[this.found[k]] - x;
-      const dz = grid.z[this.found[k]] - z;
-      const d = Math.hypot(dx, dz) - grid.radius[this.found[k]];
-      if (d >= dist) continue;
-      dist = d;
-      side = (dx * Math.cos(velYaw) + dz * Math.sin(velYaw)) / Math.max(1, d);
-    }
-    return { side, dist };
   }
 
   private updateMode(): void {
@@ -370,11 +343,10 @@ export class Game {
     if (events.length === 0) return;
     for (const e of events) {
       this.flow.on(e);
-      if (e.type === 'takeoff' && e.popped) this.rig.pop();
-      if (e.type === 'takeoff') this.fx.splash(st, e.popped ? 0.16 : 0.06);
+      if (e.type === 'takeoff') this.fx.burst(st.x, st.y, st.z, 0.15, st.vx, st.vy, st.vz, e.popped ? 26 : 16);
       else if (e.type === 'land') {
-        this.fx.splash(st, Math.min(1, e.impact / 11));
-        this.tracks.land(st, this.world.course.field, e.impact);
+        const k = Math.min(1, e.impact / 12);
+        this.fx.burst(st.x, st.y, st.z, k, st.vx, st.vy, st.vz, Math.round(24 + 90 * k));
         this.pose.impact(e.impact);
         this.rig.land(e.impact);
       } else if (e.type === 'brush') this.fx.dump(st.x + e.side * 0.8, st.y, st.z);
@@ -408,16 +380,11 @@ export class Game {
     const rest = this.mode === 'opening' || (st.finished && st.speed < 1) ? 1 : 0;
     v.finished += (rest * (this.mode === 'opening' ? 0.55 : 1) - v.finished) * damp(3, dt);
     this.pose.update(st, v, field, this.skier.parts, dt);
-    this.skier.sync();
     if (moving) {
-      const caked = st.tumble > 0 ? 0.74 : 0.28 + 0.34 * Math.abs(st.edge) * Math.min(1, st.speed / 20) + 0.25 * st.brake;
-      this.frost += (caked - this.frost) * damp(caked > this.frost ? (st.tumble > 0 ? 6 : 0.7) : 0.12, dt);
       this.flow.update(st, dt);
+      this.tracks.update(st, this.pose.skis, field);
       this.fx.ride(st, this.pose.skis, dt);
     }
-    this.tracks.stance = this.pose.skis[0].distanceTo(this.pose.skis[1]) / 2;
-    this.fx.setBody(this.pose.chest.x, this.pose.chest.y - 0.28, this.pose.chest.z);
-    this.fx.setDrift(st.vx, st.vy, st.vz);
     this.fx.advance(dt, this.globals.uWind.value);
   }
 
@@ -430,7 +397,6 @@ export class Game {
     g.uWind.value = 0.25 + 0.55 * Math.min(1, Math.max(0, st.y / 813)) * (0.75 + 0.25 * Math.sin(this.time * 0.4));
     g.uHeadPos.value.set(this.pose.lamp.x, this.pose.lamp.y, this.pose.lamp.z, 0.9);
     g.uHeadDir.value.copy(this.pose.lampDir);
-    this.skier.setFrost(this.frost);
     this.skier.setPulse(st.immune > 0 && st.tumble <= 0 ? 0.5 + 0.5 * Math.sin(this.time * 9) : 0);
     this.world.update(this.rig.camera, this.sim.lanternLit, this.view.x, this.view.z, this.freshView ? 1 : dt, this.freshView);
   }

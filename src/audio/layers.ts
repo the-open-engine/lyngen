@@ -1,4 +1,4 @@
-import type { ReactiveMetrics, SectionId } from '../core/types.ts';
+import type { ReactiveMetrics } from '../core/types.ts';
 
 export interface LayerExtras {
   brake: number;
@@ -8,21 +8,10 @@ export interface LayerExtras {
   glideHz: number;
   flow: number;
   finished: boolean;
-  /** Air rushing past a close trunk, and which side it passes on. */
-  rush: number;
-  rushPan: number;
-  section: SectionId;
 }
 
-/** One open voicing per stretch of the mountain. The bass walks down with you and comes home at the shore. */
-const PAD: Record<SectionId, readonly [number, number, number, number]> = {
-  toppen: [73.42, 110, 146.83, 164.81],
-  storskala: [73.42, 110, 146.83, 164.81],
-  leppene: [98, 146.83, 196, 220],
-  renna: [61.74, 92.5, 123.47, 146.83],
-  skogen: [98, 146.83, 185, 220],
-  fjaera: [73.42, 110, 146.83, 164.81],
-};
+/** D2, A2, D3, E3: open fifths with a ninth on top. */
+const PAD = [73.42, 110, 146.83, 164.81] as const;
 
 /** Continuous beds. Parameters only ever glide, so nothing steps or clicks. */
 export class Layers {
@@ -42,12 +31,9 @@ export class Layers {
   private readonly padGain: GainNode;
   private readonly padLow: BiquadFilterNode;
   private readonly padOsc: OscillatorNode[] = [];
-  private readonly rushGain: GainNode;
-  private readonly rushPan: StereoPannerNode;
-  private readonly glintGain: GainNode;
-  private chord = '';
+  private resolved = false;
 
-  constructor(ctx: AudioContext, out: AudioNode, space: AudioNode, noise: AudioBuffer) {
+  constructor(ctx: AudioContext, out: AudioNode, noise: AudioBuffer) {
     this.ctx = ctx;
     const src = (rate: number, offset: number): AudioBufferSourceNode => {
       const n = ctx.createBufferSource();
@@ -117,44 +103,19 @@ export class Layers {
 
     this.padLow = filter('lowpass', 500, 0.6);
     this.padGain = gain();
-    // Each note is a pair pulled apart in pitch and to either side, so the chord breathes and has width.
-    PAD.toppen.forEach((hz, i) => {
-      const g = gain(i === 3 ? 0.10 : 0.16);
-      lfo(0.07 + i * 0.023, 0.06, g.gain);
-      for (const side of [-1, 1]) {
-        const o = ctx.createOscillator();
-        o.type = i % 2 ? 'sine' : 'triangle';
-        o.frequency.value = hz * 2;
-        o.detune.value = side * (3.5 + i * 1.3);
-        const p = ctx.createStereoPanner();
-        p.pan.value = side * (0.25 + i * 0.15);
-        this.nodes.push(p);
-        o.connect(p).connect(g);
-        o.start();
-        this.sources.push(o);
-        this.padOsc.push(o);
-      }
-      g.connect(this.padLow);
-    });
-    this.padLow.connect(this.padGain).connect(out);
-    this.padGain.connect(space);
-    // At full flow the curtains themselves begin to ring.
-    this.glintGain = gain();
-    [1174.66, 1760, 2349.32].forEach((hz, i) => {
+    PAD.forEach((hz, i) => {
       const o = ctx.createOscillator();
-      o.frequency.value = hz;
-      const g = gain(0.33);
-      lfo(0.11 + i * 0.07, 0.3, g.gain);
-      o.connect(g).connect(this.glintGain);
+      o.type = i % 2 ? 'sine' : 'triangle';
+      o.frequency.value = hz * 2;
+      o.detune.value = (i - 1.5) * 4;
+      const g = gain(i === 3 ? 0.16 : 0.26);
+      lfo(0.07 + i * 0.023, 0.09, g.gain);
+      o.connect(g).connect(this.padLow);
       o.start();
       this.sources.push(o);
+      this.padOsc.push(o);
     });
-    this.glintGain.connect(space);
-
-    this.rushGain = gain();
-    this.rushPan = ctx.createStereoPanner();
-    this.nodes.push(this.rushPan);
-    src(1.25, 2.7).connect(filter('highpass', 900, 0.5)).connect(filter('lowpass', 5200, 0.4)).connect(this.rushGain).connect(this.rushPan).connect(out);
+    this.padLow.connect(this.padGain).connect(out);
   }
 
   update(m: ReactiveMetrics, x: LayerExtras): void {
@@ -177,15 +138,10 @@ export class Layers {
     to(this.fjordGain.gain, m.fjordGain, 0.4);
     to(this.padGain.gain, m.padGain, 0.6);
     to(this.padLow.frequency, 320 + 1500 * x.flow, 0.8);
-    to(this.glintGain.gain, 0.030 * Math.max(0, x.flow - 0.55) / 0.45, 0.9);
-    to(this.rushGain.gain, x.rush, 0.03);
-    to(this.rushPan.pan, x.rushPan, 0.04);
-    const chord = x.finished ? 'home' : x.section;
-    if (chord !== this.chord) {
-      // The ninth resolves down to F sharp at the shore: open fifths become D major.
-      this.chord = chord;
-      const notes = x.finished ? [73.42, 110, 146.83, 185] : PAD[x.section];
-      this.padOsc.forEach((o, i) => to(o.frequency, notes[i >> 1] * 2, 0.5));
+    if (x.finished !== this.resolved) {
+      // The ninth resolves down to F sharp: open fifths become D major.
+      this.resolved = x.finished;
+      this.padOsc[3].frequency.setTargetAtTime((x.finished ? 185 : PAD[3]) * 2, t, 0.5);
     }
   }
 

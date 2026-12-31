@@ -4,8 +4,6 @@ import type { SimEvent } from '../core/types.ts';
 import type { SkierState } from '../physics/SkierSim.ts';
 import type { Lantern } from '../world/scatter.ts';
 import { CSS } from './styles.ts';
-import { Digits, strokes } from './strokes.ts';
-import { SECTIONS } from '../world/profile.ts';
 import { FINISH, KEYS, PAUSE, WORDMARK } from './screens.ts';
 
 export interface HudActions {
@@ -34,10 +32,7 @@ export class Hud {
   private readonly begin: HTMLElement;
   private readonly keys: HTMLElement;
   private readonly speed: HTMLElement;
-  private readonly digits: Digits;
-  private readonly place: HTMLElement;
-  private placeLeft = 0;
-  private section = -1;
+  private readonly speedNum: HTMLElement;
   private readonly alt: HTMLElement;
   private readonly dot: HTMLElement;
   private readonly altText: HTMLElement;
@@ -58,9 +53,8 @@ export class Hud {
     this.title = el(this.root, 'title', `<h1 style="margin:0">${WORDMARK}</h1><p>Summit to fjord</p>`);
     this.begin = el(this.root, 'begin', 'Press Enter or click to drop in');
     this.keys = el(this.root, 'keys', KEYS);
-    this.speed = el(this.root, 'speed off', '<b></b><span>km/h</span>');
-    this.digits = new Digits(this.speed.firstElementChild as HTMLElement);
-    this.place = el(this.root, 'place off');
+    this.speed = el(this.root, 'speed off', '<b>0</b>km/h');
+    this.speedNum = this.speed.firstElementChild as HTMLElement;
     this.alt = el(this.root, 'alt off');
     this.dot = el(this.alt, '', '', 'em');
     this.altText = el(this.alt, '', '', 'span');
@@ -101,27 +95,19 @@ export class Hud {
     show(this.speed, kind === 'riding');
     show(this.alt, kind === 'riding');
     show(this.finish, kind === 'finished');
-    if (kind !== 'riding') {
-      this.hideMoment();
-      this.hidePlace();
-    }
+    if (kind !== 'riding') this.hideMoment();
   }
 
   setPaused(on: boolean): void {
     this.pause.classList.toggle('off', !on);
     this.speed.style.opacity = on ? '0' : '';
     this.alt.style.opacity = on ? '0' : '';
-    if (on) {
-      this.hideMoment();
-      this.hidePlace();
-    }
+    if (on) this.hideMoment();
   }
 
   resetRun(): void {
     for (const t of this.ticks) t.className = '';
-    this.section = -1;
     this.hideMoment();
-    this.hidePlace();
   }
 
   private hideMoment(): void {
@@ -129,26 +115,8 @@ export class Hud {
     this.moment.classList.add('off');
   }
 
-  private hidePlace(): void {
-    this.placeLeft = 0;
-    this.place.classList.add('off');
-  }
-
-  /** The mountain's own names, written across the sky once as you ride into each. */
-  private arrive(s: number): void {
-    let k = 0;
-    SECTIONS.forEach((x, i) => {
-      if (s >= x.from) k = i;
-    });
-    if (k === this.section) return;
-    this.section = k;
-    this.place.innerHTML = strokes(SECTIONS[k].name, 'draw', true);
-    this.place.classList.remove('off');
-    this.placeLeft = 2.6;
-  }
-
   private say(text: string): void {
-    this.moment.innerHTML = `<span>${text}</span>`;
+    this.moment.textContent = text;
     this.moment.classList.remove('off');
     this.momentLeft = 1.2;
   }
@@ -163,11 +131,11 @@ export class Hud {
     }
   }
 
-  update(st: SkierState, dt: number, riding: boolean): void {
+  update(st: SkierState, dt: number): void {
     const v = Math.round(st.speed * 3.6);
     if (v !== this.lastSpeed) {
       this.lastSpeed = v;
-      this.digits.set(v);
+      this.speedNum.textContent = String(v);
     }
     const a = Math.max(0, Math.round(st.y));
     if (a !== this.lastAlt) {
@@ -176,11 +144,6 @@ export class Hud {
       this.dot.style.top = pct;
       this.altText.style.top = pct;
       this.altText.textContent = `${a} m`;
-    }
-    if (riding && !st.finished) this.arrive(-st.z);
-    if (this.placeLeft > 0) {
-      this.placeLeft -= dt;
-      if (this.placeLeft <= 0) this.place.classList.add('off');
     }
     if (this.momentLeft > 0) {
       this.momentLeft -= dt;
@@ -192,9 +155,8 @@ export class Hud {
     const set = (name: keyof RunResult, text: string): void => {
       const d = this.finish.querySelector<HTMLElement>(`[data-r="${name}"]`);
       if (!d) return;
-      if (name === 'time') d.innerHTML = strokes(text);
-      else d.textContent = text;
-      d.classList.toggle('best', best[name]);
+      d.textContent = text;
+      d.className = best[name] ? 'best' : '';
     };
     set('time', clockText(run.time));
     set('lanterns', `${run.lanterns} of ${COURSE.lanterns}`);
