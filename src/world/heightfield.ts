@@ -2,6 +2,8 @@ import { Noise2, Rng, clamp, lerp, smoothstep } from '../core/rng.ts';
 import type { SnowType } from '../core/types.ts';
 import { Spine, bankHeight, clearWidth, profileY } from './profile.ts';
 import { lipHeight, type Lip } from './lips.ts';
+import { RangeShape } from './range.ts';
+import { sweepShade } from './shade.ts';
 
 export const FIELD = { cell: 2, nx: 513, ns: 1281, x0: -512, s0: -256 } as const;
 
@@ -13,40 +15,6 @@ export interface GroundSample {
   /** Partial derivatives in world axes. */
   hx: number;
   hz: number;
-}
-
-/** Ranges and coastlines beyond the skiable mountain, valid for any coordinate. */
-export class RangeShape {
-  private readonly noise: Noise2;
-  private readonly openSide: number;
-
-  constructor(rng: Rng) {
-    this.noise = new Noise2(rng);
-    this.openSide = rng.sign();
-  }
-
-  coast(x: number): number {
-    const far = smoothstep(420, 1500, Math.abs(x));
-    return 1927 + this.noise.at(x / 130, 3.7) * 14 * smoothstep(150, 400, Math.abs(x)) + this.noise.at(x / 1500, 8.2) * 620 * far;
-  }
-
-  height(x: number, s: number): number {
-    const n = this.noise;
-    const near = this.coast(x) - s;
-    const farCoast = 4700 + n.at(x / 1900, 1.3) * 700 + n.at(x / 520, 5.5) * 160;
-    const far = s - farCoast;
-    if (near < 0 && far < 0) return -26 * smoothstep(0, 60, Math.min(-near, -far));
-    const wx = x + n.at(x / 700, s / 700) * 260;
-    const ws = s + n.at(x / 700 + 40, s / 700) * 260;
-    const ridge = n.ridged(wx / 1500, ws / 1500, 5);
-    if (near >= 0) {
-      const rise = 1 - Math.exp(-near / 1000);
-      return near * 0.05 * Math.exp(-near / 400) + rise * (330 + 1180 * ridge);
-    }
-    const fjordMouth = smoothstep(2600, 6200, x * this.openSide);
-    const rise = 1 - Math.exp(-far / 900);
-    return (far * 0.04 * Math.exp(-far / 500) + rise * (180 + 1500 * ridge)) * lerp(1, 0.22, fjordMouth);
-  }
 }
 
 /**
@@ -138,6 +106,13 @@ export class HeightField {
         this.surface[o + 3] = clamp(255 - Math.max(0, lap) * 60, 90, 255);
       }
     }
+  }
+
+  /** Moon shadow and sky exposure per sample. Only the renderer asks, so headless physics skips the work. */
+  light(): Uint8Array {
+    const out = new Uint8Array(FIELD.nx * FIELD.ns * 2);
+    sweepShade(this.data, FIELD.nx, FIELD.ns, FIELD.cell, 2.4, out);
+    return out;
   }
 
   /** Darkens the baked occlusion with a soft streak, used for distant tree shadows. */

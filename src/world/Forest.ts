@@ -2,11 +2,17 @@ import * as THREE from 'three';
 import { COLOR } from '../core/config.ts';
 import { Rng } from '../core/rng.ts';
 import { worldMaterial, type GlobalUniforms } from '../render/globals.ts';
-import { DEPTH_FRAG, DEPTH_INSTANCED_VERT, TREE_FRAG, TREE_VERT } from '../shaders/objects.glsl.ts';
+import {
+  DEPTH_FRAG, DEPTH_INSTANCED_VERT, FAR_TREE_FRAG, FAR_TREE_VERT, TREE_BAKE_FRAG, TREE_BAKE_VERT, TREE_CARD, TREE_FRAG, TREE_SWAP, TREE_VERT,
+} from '../shaders/objects.glsl.ts';
 import type { Tree } from './scatter.ts';
 
-const LOD = [40, 110, 1700] as const;
-const CAP = [90, 320, 1500] as const;
+/** Full model, light model, painted card: each reaches a little past its hand-over, because buckets refresh every 8 m. */
+const LOD = [40, TREE_SWAP[1] + 8] as const;
+const CAP = [90, 320] as const;
+const FAR = { from: TREE_SWAP[0] - 8, to: 1750, cap: 3200, bins: 256 } as const;
+/** Far atlas: four turns of the spruce, then four of the birch. */
+const VIEWS = 8;
 
 /** Raw triangle soup with vertex colour, bend weight and uv (uv.x < 0 means solid, no cut-out). */
 class Soup {
@@ -70,53 +76,72 @@ class Soup {
   }
 }
 
-/** `detail` 2 has separate snow load, boughs and undersides; 1 drops the undersides; 0 is a plain shaded cone stack. */
-function spruceGeometry(tiers: number, points: number, detail: number): THREE.BufferGeometry {
-  const rng = new Rng(`spruce/${tiers}`);
+/** Atlas cells, [u0, v0, u1, v1] with v up: twig spray, spruce bough (root at the bottom). */
+const CELL = {
+  spray: [0.008, 0.504, 0.492, 0.996],
+  bough: [0.508, 0.004, 0.992, 0.996],
+} as const;
+
+const SPRUCE_H = 6.6;
+const spruceReach = (u: number): number => (1 - u) ** 0.82 * 1.62 + 0.12;
+
+/**
+ * Whorls of drooping boughs around a dark core. Each bough is a folded card with needles and snow painted on it;
+ * from below only the needles show. `detail` 2 folds and bends every card, 1 keeps flat ones.
+ */
+function spruceGeometry(detail: number): THREE.BufferGeometry {
   const s = new Soup();
-  const dark = new THREE.Color(COLOR.spruce);
-  const inner = dark.clone().multiplyScalar(0.8);
-  const snow = new THREE.Color(COLOR.spruceSnow);
+  const white = new THREE.Color(1, 1, 1);
+  const rng = new Rng('spruce/boughs');
+  const core = new THREE.Color(COLOR.spruce).multiplyScalar(0.42);
   const bark = new THREE.Color(0x2a2430);
-  if (detail === 2) s.tube([[0, -0.4, 0, 0.17], [0, 1.6, 0, 0.12]], 5, bark);
-  const height = 6.6;
+  if (detail === 2) s.tube([[0, -0.4, 0, 0.17], [0, 1.3, 0, 0.13]], 5, bark);
+  s.tube([[0, 0.55, 0, 0.50], [0, 2.4, 0, 0.30], [0, SPRUCE_H - 0.9, 0, 0]], detail === 2 ? 6 : 4, core);
+  const tiers = detail === 2 ? 15 : 9;
+  const [u0, v0, u1, v1] = CELL.bough;
   for (let t = 0; t < tiers; t++) {
     const u = t / tiers;
-    const y0 = 0.75 + u * (height - 1.5);
-    const span = (height / tiers) * 1.75;
-    const apex = Math.min(height, y0 + span);
-    const radius = (1 - u) ** 0.85 * 1.55 + 0.22;
+    const reach = spruceReach(u);
+    const y = 0.98 + u ** 0.92 * (SPRUCE_H - 1.15);
+    const n = Math.max(4, Math.round((detail === 2 ? 6.4 : 5) - u * 2.2));
     const spin = rng.range(0, 6.28);
-    const rim: number[][] = [];
-    const n = points * 2;
     for (let i = 0; i < n; i++) {
-      const a = spin + (i / n) * Math.PI * 2;
-      const tip = i % 2 === 0;
-      const r = radius * (tip ? rng.range(0.88, 1.14) : 0.74);
-      rim.push([Math.cos(a) * r, y0 - (tip ? 0.30 : -0.12) * (0.6 + radius * 0.4), Math.sin(a) * r]);
-    }
-    const top = [0, apex, 0];
-    for (let i = 0; i < n; i++) {
-      const a = rim[i];
-      const b = rim[(i + 1) % n];
-      // Snow lies on the upper two thirds of each bough and thins toward the drooping tips.
-      const mid = (q: number[], f: number): number[] => [q[0] * f, apex + (q[1] - apex) * f + 0.05, q[2] * f];
-      const f = 0.66;
-      const am = mid(a, f), bm = mid(b, f);
-      const lift = (q: number[]): number[] => {
-        const l = Math.hypot(q[0], q[2]) || 1;
-        return [(q[0] / l) * 0.72, 0.70, (q[2] / l) * 0.72];
+      const a = spin + ((i + rng.range(-0.22, 0.22)) / n) * Math.PI * 2;
+      const len = reach * rng.range(0.86, 1.16);
+      const wide = Math.max(0.24, len * (detail === 2 ? 0.50 : 0.68));
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+      // Young boughs reach up, old ones sag under their load and lift again at the tip.
+      const sag = (1 - u) * 0.62 + 0.26 + rng.range(-0.10, 0.12);
+      const at = (f: number, side: number): number[] => {
+        const r = 0.04 + len * f;
+        const drop = 0.10 - sag * len * (0.72 * f + 0.62 * f * f - 0.40 * f * f * f) - Math.abs(side) * wide * 0.42;
+        return [dx * r - dz * side * wide, y + drop, dz * r + dx * side * wide];
       };
-      if (detail === 0) {
-        s.tri(top, b, a, snow, dark, dark, [[0, 1, 0], lift(b), lift(a)]);
-        continue;
+      const nor = (side: number, f: number): number[] => {
+        const v = [dx * (0.34 + 0.30 * f) - dz * side * 0.55, 0.80, dz * (0.34 + 0.30 * f) + dx * side * 0.55];
+        const l = Math.hypot(v[0], v[1], v[2]);
+        return v.map(q => q / l);
+      };
+      const rows = detail === 2 && t < 6 ? [0, 0.55, 1] : [0, 1];
+      const cols = detail === 2 ? [-1, 0, 1] : [-1, 1];
+      for (let r = 0; r + 1 < rows.length; r++) {
+        for (let c = 0; c + 1 < cols.length; c++) {
+          const q = (ri: number, ci: number): [number[], number[], number[]] => [
+            at(rows[ri], cols[ci]), nor(cols[ci], rows[ri]), [u0 + (u1 - u0) * (cols[ci] * 0.5 + 0.5), v0 + (v1 - v0) * rows[ri]],
+          ];
+          const A = q(r, c), B = q(r, c + 1), C = q(r + 1, c + 1), D = q(r + 1, c);
+          s.tri(A[0], B[0], C[0], white, white, white, [A[1], B[1], C[1]], [A[2], B[2], C[2]]);
+          s.tri(A[0], C[0], D[0], white, white, white, [A[1], C[1], D[1]], [A[2], C[2], D[2]]);
+        }
       }
-      const load = rng.next() < 0.78 ? snow : dark;
-      s.tri(top, bm, am, snow, load, load, [[0, 1, 0], lift(b), lift(a)]);
-      s.tri(am, bm, b, load, load, dark, [lift(a), lift(b), lift(b)]);
-      s.tri(am, b, a, load, dark, dark, [lift(a), lift(b), lift(a)]);
-      if (detail === 2) s.tri([0, y0 + span * 0.25, 0], a, b, inner, inner, inner, [[0, -1, 0], [0, -1, 0], [0, -1, 0]]);
     }
+  }
+  // Leader shoot.
+  for (let k = 0; k < 2; k++) {
+    const a = k * 1.57 + 0.3;
+    const c = Math.cos(a) * 0.17, d = Math.sin(a) * 0.17;
+    s.quad([-c, SPRUCE_H - 0.95, -d], [c, SPRUCE_H - 0.95, d], [c, SPRUCE_H + 0.1, d], [-c, SPRUCE_H + 0.1, -d], white, [...CELL.bough]);
   }
   return s.build();
 }
@@ -125,32 +150,22 @@ function birchGeometry(detail: number): THREE.BufferGeometry {
   const s = new Soup();
   const bark = new THREE.Color(COLOR.birch);
   const scar = new THREE.Color(0x2b2732);
-  const twig = new THREE.Color(0x7d7a86);
+  const white = new THREE.Color(1, 1, 1);
   const marks = (y: number, a: number): THREE.Color => ((Math.round(y * 7) * 3 + a * 5) % 7 < 2 ? scar.clone().lerp(bark, 0.35) : bark);
-  if (detail === 0) {
-    s.tube([[0, -0.4, 0, 0.13], [0.15, 2.2, 0, 0.08], [0.35, 4.4, 0, 0.0]], 3, bark);
-    for (let k = 0; k < 2; k++) {
-      const a = (k * Math.PI) / 2 + 0.4;
-      const c = Math.cos(a) * 1.7;
-      const d = Math.sin(a) * 1.7;
-      s.quad([-c + 0.2, 1.1, -d], [c + 0.2, 1.1, d], [c + 0.2, 5.6, d], [-c + 0.2, 5.6, -d], twig, [0.5, 0, 1, 1]);
-    }
-    return s.build();
-  }
   const stems = detail === 2 ? 2 : 1;
   for (let k = 0; k < stems; k++) {
     const lean = k === 0 ? 0.16 : -0.34;
     const h = k === 0 ? 5.5 : 4.2;
     const path: number[][] = [];
-    const segs = detail === 2 ? 5 : 3;
+    const segs = detail === 2 ? 6 : 3;
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
       path.push([lean * u * u * 4 + Math.sin(u * 5 + k) * 0.08, -0.4 + u * (h + 0.4), Math.sin(u * 4 + k * 2) * 0.12, 0.13 * (1 - u) ** 0.8 * (k ? 0.75 : 1)]);
     }
     s.tube(path, detail === 2 ? 6 : 4, bark, marks);
-    const boughs = detail === 2 ? 8 : 4;
+    const boughs = detail === 2 ? 11 : 6;
     for (let i = 0; i < boughs; i++) {
-      const u = 0.3 + (i / boughs) * 0.66;
+      const u = 0.26 + (i / boughs) * 0.70;
       const j = u * segs;
       const j0 = Math.min(segs - 1, Math.floor(j));
       const f = j - j0;
@@ -158,59 +173,119 @@ function birchGeometry(detail: number): THREE.BufferGeometry {
       const y = path[j0][1] + (path[j0 + 1][1] - path[j0][1]) * f;
       const z = path[j0][2] + (path[j0 + 1][2] - path[j0][2]) * f;
       const a = i * 2.4 + k;
-      const len = (1 - u) * 1.9 + 0.55;
-      const ex = x + Math.cos(a) * len * 0.75;
-      const ez = z + Math.sin(a) * len * 0.75;
-      const ey = y + len * 0.75;
-      if (detail === 2) s.tube([[x, y, z, 0.035], [ex, ey, ez, 0]], 3, new THREE.Color(COLOR.twig));
-      const w = len * 0.8;
+      const len = (1 - u) * 1.75 + 0.6;
+      if (detail === 2) s.tube([[x, y, z, 0.035], [x + Math.cos(a) * len * 0.75, y + len * 0.75, z + Math.sin(a) * len * 0.75, 0]], 3, new THREE.Color(COLOR.twig));
+      const w = len * 0.72;
       const px = -Math.sin(a) * w;
       const pz = Math.cos(a) * w;
-      const tx = Math.cos(a) * len * 1.25;
-      const tz = Math.sin(a) * len * 1.25;
-      s.quad([x - px, y - 0.1, z - pz], [x + px, y - 0.1, z + pz], [x + px + tx, y + len * 1.3, z + pz + tz], [x - px + tx, y + len * 1.3, z - pz + tz], twig, [0, 0, 0.5, 1]);
+      const tx = Math.cos(a) * len * 1.2;
+      const tz = Math.sin(a) * len * 1.2;
+      s.quad([x - px, y - 0.05, z - pz], [x + px, y - 0.05, z + pz], [x + px + tx, y + len * 1.35, z + pz + tz], [x - px + tx, y + len * 1.35, z - pz + tz], white, [...CELL.spray]);
     }
   }
   return s.build();
 }
 
-/** Left half: one twig spray. Right half: a whole birch crown for distant cards. */
-function twigTexture(): THREE.CanvasTexture {
-  const rng = new Rng('twigs');
+/**
+ * Tree atlas, painted once. Red is how light the bark or needle is, green how much snow or frost lies there.
+ */
+function treeAtlas(): THREE.CanvasTexture {
+  const rng = new Rng('trees/atlas');
   const canvas = document.createElement('canvas');
   canvas.width = 512;
-  canvas.height = 256;
+  canvas.height = 512;
   const g = canvas.getContext('2d')!;
   g.lineCap = 'round';
-  const branch = (x: number, y: number, a: number, len: number, w: number, depth: number): void => {
-    const nx = x + Math.cos(a) * len;
-    const ny = y - Math.sin(a) * len;
-    const shade = Math.round(120 + rng.next() * 110);
-    g.strokeStyle = `rgb(${shade},${shade},${shade})`;
+  const ink = (shade: number, snow: number): string => `rgb(${Math.round(shade * 255)},${Math.round(snow * 255)},0)`;
+  const inside = (x: number, y: number, w: number, h: number, draw: () => void): void => {
+    g.save();
+    g.beginPath();
+    g.rect(x + 2, y + 2, w - 4, h - 4);
+    g.clip();
+    g.translate(x, y);
+    draw();
+    g.restore();
+  };
+  const line = (x0: number, y0: number, x1: number, y1: number, w: number, style: string): void => {
+    g.strokeStyle = style;
     g.lineWidth = w;
     g.beginPath();
-    g.moveTo(x, y);
-    g.quadraticCurveTo((x + nx) / 2 + rng.range(-4, 4), (y + ny) / 2 + rng.range(-4, 4), nx, ny);
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
     g.stroke();
+  };
+
+  // Birch: fine twigs, their upper edges furred with rime.
+  const branch = (x: number, y: number, a: number, len: number, w: number, depth: number): void => {
+    const bend = rng.range(-0.18, 0.18);
+    const mx = x + Math.cos(a) * len * 0.5;
+    const my = y - Math.sin(a) * len * 0.5;
+    const nx = mx + Math.cos(a + bend) * len * 0.5;
+    const ny = my - Math.sin(a + bend) * len * 0.5;
+    const shade = rng.range(0.30, 0.62);
+    line(x, y, mx, my, w, ink(shade, 0.05));
+    line(mx, my, nx, ny, w * 0.8, ink(shade, 0.12));
+    if (rng.next() < 0.75) {
+      line(x, y - w * 0.45, mx, my - w * 0.45, w * 0.55, ink(0.9, 0.75));
+      line(mx, my - w * 0.4, nx, ny - w * 0.4, w * 0.5, ink(0.9, 0.85));
+    }
     if (depth <= 0) return;
-    const kids = depth > 2 ? 4 : 3;
+    const kids = depth > 2 ? 5 : 4;
     for (let i = 0; i < kids; i++) {
-      const f = 0.35 + (i / kids) * 0.65;
-      branch(x + (nx - x) * f, y + (ny - y) * f, a + rng.sign() * rng.range(0.3, 0.75), len * rng.range(0.42, 0.62), Math.max(1.3, w * 0.62), depth - 1);
+      const f = 0.30 + (i / kids) * 0.68;
+      branch(x + (nx - x) * f, y + (ny - y) * f, a + (i % 2 ? 1 : -1) * rng.range(0.30, 0.72), len * rng.range(0.40, 0.60), Math.max(1.0, w * 0.60), depth - 1);
     }
   };
-  g.save();
-  g.beginPath();
-  g.rect(0, 0, 254, 256);
-  g.clip();
-  for (let i = 0; i < 5; i++) branch(128 + (i - 2) * 10, 254, Math.PI / 2 + (i - 2) * 0.24, rng.range(105, 135), 4, 3);
-  g.restore();
-  g.save();
-  g.beginPath();
-  g.rect(258, 0, 254, 256);
-  g.clip();
-  for (let i = 0; i < 9; i++) branch(384 + (i - 4) * 5, 252 - Math.abs(i - 4) * 4, Math.PI / 2 + (i - 4) * 0.21, rng.range(90, 130), 5, 3);
-  g.restore();
+  inside(0, 0, 256, 256, () => {
+    for (let i = 0; i < 5; i++) branch(128 + (i - 2) * 9, 254, Math.PI / 2 + (i - 2) * 0.24, rng.range(105, 132), 3.4, 3);
+  });
+
+  // Spruce bough, root at the bottom: side shoots of needles, then snow packed along the spine and fingers.
+  inside(256, 0, 256, 512, () => {
+    const spine = (f: number): number => 128 + Math.sin(f * 5) * 5;
+    const shoots: number[][] = [];
+    for (let i = 0; i < 54; i++) {
+      const f = i / 54;
+      const side = i % 2 ? 1 : -1;
+      const wide = Math.sin(Math.min(1, f * 1.5 + 0.16) * Math.PI * 0.5) * (1 - f) ** 0.62 * 142 * rng.range(0.78, 1.12) + 12;
+      shoots.push([spine(f), 506 - f * 478, side, wide]);
+    }
+    for (const [x, y, side, wide] of shoots) {
+      const ex = x + side * wide * 0.86;
+      const ey = y - wide * 0.52;
+      const n = Math.ceil(wide / 3.2);
+      for (let k = 0; k <= n; k++) {
+        const f = k / n;
+        const px = x + (ex - x) * f;
+        const py = y + (ey - y) * f;
+        for (const turn of [-0.85, 0.85]) {
+          const a = Math.atan2(ey - y, ex - x) + turn + rng.range(-0.25, 0.25);
+          const l = rng.range(8, 14) * (1 - f * 0.35);
+          line(px, py, px + Math.cos(a) * l, py + Math.sin(a) * l, 2.3, ink(rng.range(0.20, 0.95) * (0.55 + 0.45 * f), 0));
+        }
+      }
+    }
+    for (let i = 0; i < 90; i++) line(spine(1) + rng.range(-9, 9), 36 + rng.range(-6, 26), spine(1) + rng.range(-12, 12), 14 + rng.range(-4, 20), 2.2, ink(rng.range(0.3, 0.9), 0));
+    const pad = (x: number, y: number, r: number): void => {
+      g.fillStyle = ink(0.9, rng.range(0.80, 1));
+      g.beginPath();
+      g.ellipse(x, y, r, r * rng.range(0.62, 0.9), rng.range(0, 3), 0, 6.3);
+      g.fill();
+    };
+    for (const [x, y, side, wide] of shoots) {
+      if (rng.next() < 0.13) continue;
+      const load = rng.range(0.62, 0.90);
+      for (let k = 0; k < 9; k++) {
+        const f = (k / 9) * load;
+        pad(x + side * wide * 0.86 * f + rng.range(-2, 2), y - wide * 0.52 * f + rng.range(-3, 1), (8.5 - 5 * f) * rng.range(0.7, 1.15));
+      }
+    }
+    for (let i = 0; i < 60; i++) {
+      const f = i / 60;
+      if (f < 0.93) pad(spine(f) + rng.range(-3, 3), 500 - f * 470, 11 * (1 - f * 0.6) * rng.range(0.7, 1.1));
+    }
+  });
+
   const tex = new THREE.CanvasTexture(canvas);
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -218,27 +293,53 @@ function twigTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Instanced birch and spruce with three detail levels, re-bucketed as the camera travels. */
+/** Nearest first in, farthest first out: a counting sort on distance, so cards always blend back to front. */
+class FarOrder {
+  readonly index = new Int32Array(FAR.cap);
+  private readonly bin = new Uint8Array(FAR.cap);
+  private readonly raw = new Int32Array(FAR.cap);
+  private readonly start = new Int32Array(FAR.bins + 1);
+  count = 0;
+
+  add(i: number, d: number): void {
+    if (this.count >= FAR.cap) return;
+    this.raw[this.count] = i;
+    this.bin[this.count++] = Math.min(FAR.bins - 1, Math.floor((1 - d / FAR.to) * FAR.bins));
+  }
+
+  sort(): void {
+    this.start.fill(0);
+    for (let k = 0; k < this.count; k++) this.start[this.bin[k] + 1]++;
+    for (let b = 0; b < FAR.bins; b++) this.start[b + 1] += this.start[b];
+    for (let k = 0; k < this.count; k++) this.index[this.start[this.bin[k]]++] = this.raw[k];
+  }
+}
+
+/** Instanced birch and spruce: two modelled levels beside the track, and cards painted from those models beyond. */
 export class Forest {
   readonly group = new THREE.Group();
   readonly shadowGroup = new THREE.Group();
   private readonly meshes: THREE.InstancedMesh[] = [];
   private readonly info: THREE.InstancedBufferAttribute[] = [];
   private readonly shadows: THREE.InstancedMesh[] = [];
+  private readonly far: THREE.Mesh;
+  private readonly farGeometry = new THREE.InstancedBufferGeometry();
+  private readonly farPlace = new THREE.InstancedBufferAttribute(new Float32Array(FAR.cap * 4), 4);
+  private readonly farInfo = new THREE.InstancedBufferAttribute(new Float32Array(FAR.cap * 4), 4);
+  private readonly farMap: { value: THREE.Texture | null } = { value: null };
+  private readonly atlas = treeAtlas();
+  private readonly order = new FarOrder();
   private trees: readonly Tree[] = [];
   private matrices = new Float32Array(0);
   private readonly last = new THREE.Vector4(1e9, 0, 0, 0);
-  private readonly counts = new Int32Array(6);
+  private readonly counts = new Int32Array(4);
 
   constructor(globals: GlobalUniforms) {
-    const mat = worldMaterial(globals, TREE_VERT, TREE_FRAG, { uTwigs: { value: twigTexture() } }, { side: THREE.DoubleSide });
+    const mat = worldMaterial(globals, TREE_VERT, TREE_FRAG, { uTrees: { value: this.atlas } }, { side: THREE.DoubleSide });
     const depth = new THREE.ShaderMaterial({ vertexShader: DEPTH_INSTANCED_VERT, fragmentShader: DEPTH_FRAG, side: THREE.DoubleSide });
-    const geos = [
-      spruceGeometry(9, 6, 2), spruceGeometry(6, 3, 1), spruceGeometry(4, 2, 0),
-      birchGeometry(2), birchGeometry(1), birchGeometry(0),
-    ];
+    const geos = [spruceGeometry(2), spruceGeometry(1), birchGeometry(2), birchGeometry(1)];
     geos.forEach((g, i) => {
-      const cap = CAP[i % 3];
+      const cap = CAP[i % 2];
       const info = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);
       info.setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('iInfo', info);
@@ -250,7 +351,7 @@ export class Forest {
       this.meshes.push(m);
       this.info.push(info);
       this.group.add(m);
-      if (i === 0 || i === 3) {
+      if (i % 2 === 0) {
         const sh = new THREE.InstancedMesh(g, depth, cap);
         sh.instanceMatrix = m.instanceMatrix;
         sh.frustumCulled = false;
@@ -258,6 +359,62 @@ export class Forest {
         this.shadowGroup.add(sh);
       }
     });
+
+    const g = this.farGeometry;
+    g.setAttribute('position', new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0], 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    this.farPlace.setUsage(THREE.DynamicDrawUsage);
+    this.farInfo.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('iPlace', this.farPlace);
+    g.setAttribute('iInfo', this.farInfo);
+    g.instanceCount = 0;
+    this.far = new THREE.Mesh(g, worldMaterial(globals, FAR_TREE_VERT, FAR_TREE_FRAG, { uFar: this.farMap }, {
+      transparent: true, premultipliedAlpha: true, depthWrite: false, side: THREE.DoubleSide,
+    }));
+    this.far.frustumCulled = false;
+    this.far.renderOrder = 7;
+    this.group.add(this.far);
+  }
+
+  /** Photographs the modelled trees from four sides each. Once, at boot. */
+  paintCards(gl: THREE.WebGLRenderer): void {
+    const cell = 256;
+    const target = new THREE.WebGLRenderTarget(cell * VIEWS, cell * 2, {
+      generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: 2,
+    });
+    const mat = new THREE.ShaderMaterial({ vertexShader: TREE_BAKE_VERT, fragmentShader: TREE_BAKE_FRAG, side: THREE.DoubleSide });
+    mat.uniforms = { uTrees: { value: this.atlas }, uSpruce: { value: 1 } };
+    const scene = new THREE.Scene();
+    const clear = gl.getClearColor(new THREE.Color());
+    const clearAlpha = gl.getClearAlpha();
+    gl.setClearColor(0x000000, 0);
+    gl.setRenderTarget(target);
+    gl.clear(true, true, false);
+    for (let k = 0; k < VIEWS; k++) {
+      const spruce = k < 4;
+      const span = spruce ? TREE_CARD.spruce : TREE_CARD.birch;
+      const model = new THREE.Mesh(this.meshes[spruce ? 0 : 2].geometry, mat);
+      model.frustumCulled = false;
+      model.rotation.y = k * 1.7;
+      scene.add(model);
+      // Skiers look down on the woods, so the portrait is taken from a little above.
+      const tilt = 0.21;
+      const cam = new THREE.OrthographicCamera(-span / 4, span / 4, span * (1 - TREE_CARD.sink), -span * TREE_CARD.sink, 0.1, 60);
+      cam.position.set(0, Math.sin(tilt) * 20, Math.cos(tilt) * 20);
+      cam.rotation.x = -tilt;
+      cam.updateMatrixWorld();
+      mat.uniforms.uSpruce.value = spruce ? 1 : 0;
+      target.viewport.set(k * cell, 0, cell, cell * 2);
+      target.scissor.set(k * cell, 0, cell, cell * 2);
+      target.scissorTest = true;
+      gl.setRenderTarget(target);
+      gl.render(scene, cam);
+      scene.remove(model);
+    }
+    gl.setRenderTarget(null);
+    gl.setClearColor(clear, clearAlpha);
+    mat.dispose();
+    this.farMap.value = target.texture;
   }
 
   setTrees(trees: readonly Tree[]): void {
@@ -289,16 +446,19 @@ export class Forest {
     if (!force && moved < 8 && fx * this.last.z + fz * this.last.w > 0.985) return;
     this.last.set(x, z, fx, fz);
     const counts = this.counts.fill(0);
+    const order = this.order;
+    order.count = 0;
     for (let i = 0; i < this.trees.length; i++) {
       const t = this.trees[i];
       const dx = t.x - x;
       const dz = t.z - z;
       const d = Math.hypot(dx, dz);
-      if (d > LOD[2]) continue;
+      if (d > FAR.to) continue;
       if (d > 26 && (dx * fx + dz * fz) / d < 0.36) continue;
-      let lod = d < LOD[0] ? 0 : d < LOD[1] ? 1 : 2;
-      const kind = t.spruce ? 0 : 3;
-      while (lod < 2 && counts[kind + lod] >= CAP[lod]) lod++;
+      if (d > FAR.from) order.add(i, d);
+      if (d > LOD[1]) continue;
+      const kind = t.spruce ? 0 : 2;
+      const lod = d < LOD[0] && counts[kind] < CAP[0] ? 0 : 1;
       const b = kind + lod;
       const n = counts[b];
       if (n >= CAP[lod]) continue;
@@ -319,8 +479,35 @@ export class Forest {
       this.info[i].needsUpdate = true;
     });
     this.shadows.forEach((m, i) => {
-      m.count = counts[i * 3];
+      m.count = counts[i * 2];
       m.visible = m.count > 0;
     });
+    this.drawFar();
+  }
+
+  private drawFar(): void {
+    const { order } = this;
+    order.sort();
+    const place = this.farPlace.array as Float32Array;
+    const info = this.farInfo.array as Float32Array;
+    for (let k = 0; k < order.count; k++) {
+      const t = this.trees[order.index[k]];
+      const o = k * 4;
+      place[o] = t.x;
+      place[o + 1] = t.y;
+      place[o + 2] = t.z;
+      place[o + 3] = t.scale;
+      info[o] = t.tint;
+      info[o + 1] = (t.spruce ? 0 : 4) + (Math.floor(t.yaw * 7) & 3);
+      info[o + 2] = 0.92 + t.tint * 0.2;
+      info[o + 3] = Math.floor(t.yaw * 53) & 1 ? 1 : -1;
+    }
+    this.farGeometry.instanceCount = order.count;
+    this.far.visible = order.count > 0;
+    for (const a of [this.farPlace, this.farInfo]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, order.count * 4);
+      a.needsUpdate = true;
+    }
   }
 }

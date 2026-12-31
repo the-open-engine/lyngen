@@ -29,7 +29,7 @@ jobs:
       - run: npm run build
       - name: Build frozen Stage 2 baseline into dist/v1
         run: |
-          git worktree add /tmp/lyngen-v1 5ea926f
+          git worktree add /tmp/lyngen-v1 1ed7c3f
           (cd /tmp/lyngen-v1 && npm ci && npm run build)
           mkdir -p dist/v1
           cp -R /tmp/lyngen-v1/dist/. dist/v1/

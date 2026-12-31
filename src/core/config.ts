@@ -122,7 +122,7 @@ export const CAM = {
   introTime: 1.4,
 } as const;
 
-export const FX = { particles: 1800, snowfall: 900 } as const;
+export const FX = { particles: 2600, snowfall: 900 } as const;
 
 export const COLOR = {
   jacket: 0xe2542b,

@@ -39,7 +39,7 @@ export class Renderer {
   private readonly down = pass(DOWN_FRAG, { uMap: { value: null }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: 0 } });
   private readonly up = pass(UP_FRAG, { uMap: { value: null }, uBase: { value: null }, uTexel: { value: new THREE.Vector2() } });
   private readonly grade = pass(GRADE_FRAG, {
-    uMap: { value: null }, uBloom: { value: null }, uDim: { value: 0 },
+    uMap: { value: null }, uBloom: { value: null }, uDim: { value: 0 }, uEdge: { value: new THREE.Vector3() },
   });
   private width = 1;
   private height = 1;
@@ -194,6 +194,7 @@ export class Renderer {
     this.grade.uniforms.uMap.value = this.main.texture;
     this.grade.uniforms.uBloom.value = src.texture;
     this.grade.uniforms.uDim.value = this.dim;
+    this.grade.uniforms.uEdge.value.set(1 / this.main.width, 1 / this.main.height, this.main.samples > 0 ? 0 : 1);
     this.blit(this.grade, null);
   }
 }
